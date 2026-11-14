@@ -5,12 +5,13 @@ import Observation
 
 /// The tabs of the panel.
 enum PanelTab: String, CaseIterable, Identifiable {
-    case redirect, sound, displays, pcs
+    case home, redirect, sound, displays, pcs
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
+        case .home: return "Home"
         case .redirect: return "Redirect"
         case .sound: return "Sound"
         case .displays: return "Displays"
@@ -21,6 +22,7 @@ enum PanelTab: String, CaseIterable, Identifiable {
     /// SF Symbol name.
     var symbol: String {
         switch self {
+        case .home: return "square.grid.2x2"
         case .redirect: return "arrow.triangle.branch"
         case .sound: return "speaker.wave.2"
         case .displays: return "display"
@@ -149,13 +151,9 @@ final class PCListModel {
     /// Sends the Wake-on-LAN packet.
     func wake(_ row: PCRowModel) {
         row.note = WakeOnLAN.send(row.pc) ?? "Wake signal sent"
-        DispatchQueue.main.asyncAfter(deadline: .now() + 4) { [weak row] in
-            MainActor.assumeIsolated { row?.note = nil }
-        }
+        MainThread.run(after: 4) { [weak row] in row?.note = nil }
         // A waking PC takes a while to join the network; look again shortly.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 15) { [weak self] in
-            MainActor.assumeIsolated { self?.refresh(force: true) }
-        }
+        MainThread.run(after: 15) { [weak self] in self?.refresh(force: true) }
     }
 
     /// Saves a new PC. Returns false and sets `addError` if the name or MAC address is not usable.
@@ -201,9 +199,7 @@ final class PCListModel {
         let allowSweep = lastSweep.map { Date().timeIntervalSince($0) > 45 } ?? true
         DispatchQueue.global(qos: .utility).async {
             let result = PCStatusChecker.check(pcs, lastIPs: ips, allowSweep: allowSweep)
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated { self.apply(result) }
-            }
+            MainThread.run { self.apply(result) }
         }
     }
 

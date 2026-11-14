@@ -5,10 +5,18 @@ import IOKit
 /// A video input a DDC display can switch to (VCP feature 0x60).
 struct DisplayInput: Identifiable, Equatable {
     let value: UInt8
+    /// A name the user gave this input, such as "Mac" or "Switch"; nil shows the standard name.
+    var customName: String?
     var id: UInt8 { value }
 
+    init(value: UInt8) {
+        self.value = value
+    }
+
+    var name: String { customName ?? standardName }
+
     /// Names from the VESA MCCS standard. Monitors with USB-C ports report them as DisplayPort.
-    var name: String {
+    var standardName: String {
         switch value {
         case 0x0F: return "USB-C / DP 1"
         case 0x10: return "USB-C / DP 2"
@@ -99,13 +107,13 @@ final class DDC: @unchecked Sendable {
         displayName.lowercased().filter { $0.isLetter || $0.isNumber }
     }
 
-    // MARK: Public API (callbacks arrive on the main queue)
+    // MARK: Public API (callbacks arrive on the main thread, also while the menu is open)
 
     /// Reads a VCP feature; the result is nil if the display does not answer DDC.
     func read(display: String, code: UInt8, completion: @escaping @MainActor @Sendable (Reading?) -> Void) {
         queue.async {
             let reading = self.readVCP(display: Self.key(display), code: code)
-            DispatchQueue.main.async { MainActor.assumeIsolated { completion(reading) } }
+            MainThread.run { completion(reading) }
         }
     }
 
@@ -113,7 +121,7 @@ final class DDC: @unchecked Sendable {
     func inputs(display: String, completion: @escaping @MainActor @Sendable ([DisplayInput]) -> Void) {
         queue.async {
             let inputs = self.loadInputs(display: Self.key(display))
-            DispatchQueue.main.async { MainActor.assumeIsolated { completion(inputs) } }
+            MainThread.run { completion(inputs) }
         }
     }
 

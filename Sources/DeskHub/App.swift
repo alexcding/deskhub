@@ -6,6 +6,8 @@ import ServiceManagement
 //   --log        print state changes and one level line per second to stdout
 //   --selftest   exercise gain and sample-rate switching once, then keep running (implies --log)
 //   --render DIR write panel.png of the panel into DIR (with --selftest)
+//   --menutest   open the menu, step through the tabs, log the menu size per tab (implies --log);
+//                with --render DIR also saves one PNG per tab
 
 @main
 enum Main {
@@ -27,11 +29,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var panelModel = PanelModel(settings: settings, redirector: redirector)
     private var statusController: StatusController?
     private var tickTimer: Timer?
-    private var pendingDeviceChange: DispatchWorkItem?
+    private var pendingDeviceChange: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let arguments = CommandLine.arguments
         Log.enabled = arguments.contains("--log") || arguments.contains("--selftest")
+            || arguments.contains("--menutest")
 
         if let bundleID = Bundle.main.bundleIdentifier,
            NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).count > 1 {
@@ -69,10 +72,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         registerLoginItemOnFirstLaunch()
         requestPermission()
 
+        let renderDirectory = arguments.firstIndex(of: "--render").flatMap {
+            arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil
+        }
         if arguments.contains("--selftest") {
-            runSelfTest(renderDirectory: arguments.firstIndex(of: "--render").flatMap {
-                arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil
-            })
+            runSelfTest(renderDirectory: renderDirectory)
+        }
+        if arguments.contains("--menutest") {
+            after(3) { $0.statusController?.runMenuTest(directory: renderDirectory) }
         }
     }
 
@@ -90,9 +97,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         case .notDetermined:
             redirector.reconcile()
             AVCaptureDevice.requestAccess(for: .audio) { granted in
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated { self.permissionResolved(granted: granted) }
-                }
+                MainThread.run { self.permissionResolved(granted: granted) }
             }
         default:
             permissionResolved(granted: false)
@@ -121,12 +126,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     // MARK: Keeping the redirect alive
 
     private func devicesChanged() {
-        pendingDeviceChange?.cancel()
-        let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated { self?.redirector.reconcile() }
-        }
-        pendingDeviceChange = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
+        pendingDeviceChange?.invalidate()
+        pendingDeviceChange = MainThread.run(after: 0.5) { [weak self] in self?.redirector.reconcile() }
     }
 
     private func tick() {
@@ -141,10 +142,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func after(_ seconds: Double, _ body: @escaping @MainActor (AppDelegate) -> Void) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + seconds) { [weak self] in
-            MainActor.assumeIsolated {
-                if let self { body(self) }
-            }
+        MainThread.run(after: seconds) { [weak self] in
+            if let self { body(self) }
         }
     }
 

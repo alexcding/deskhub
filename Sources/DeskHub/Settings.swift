@@ -53,6 +53,18 @@ final class Settings {
         set { defaults.set(newValue, forKey: "displayInputs") }
     }
 
+    /// Names the user gave to monitor inputs: display name -> VCP value (as text) -> name.
+    var displayInputNames: [String: [String: String]] {
+        get { defaults.dictionary(forKey: "displayInputNames") as? [String: [String: String]] ?? [:] }
+        set { defaults.set(newValue, forKey: "displayInputNames") }
+    }
+
+    /// Monitor inputs the user chose not to show: display name -> VCP values.
+    var displayHiddenInputs: [String: [Int]] {
+        get { defaults.dictionary(forKey: "displayHiddenInputs") as? [String: [Int]] ?? [:] }
+        set { defaults.set(newValue, forKey: "displayHiddenInputs") }
+    }
+
     /// The panel tab that was open last (a `PanelTab` raw value).
     var panelTab: String? {
         get { defaults.string(forKey: "panelTab") }

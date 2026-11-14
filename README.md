@@ -4,12 +4,14 @@ A macOS menu bar app for the things plugged into your desk: route one audio devi
 another, set the volume of every speaker and microphone, dim and switch your monitors,
 control a BenQ iScreenBar, and wake PCs on your network.
 
-No Dock icon, no dependencies: one native Swift app that starts at login.
+No Dock icon, no dependencies: one native Swift app that starts at login. Click the menu bar
+icon for a standard menu with the control panel at the top.
 
 ## What it does
 
 | Tab | Controls |
 | --- | --- |
+| **Home** | The everyday controls in one place, grouped by Audio, Screen, Light and PC: redirect on/off, speaker volume, monitor input and brightness, lamp, and Wake buttons. |
 | **Redirect** | Plays any audio input through any output, for example a USB S/PDIF receiver into USB speakers. Gain (0–60 dB), a limiter, sample rate, and live input/output meters. It restarts by itself after unplugging, sleep, or a stalled device. |
 | **Sound** | Every output and input device with a volume slider and mute, and one click to make it the Mac's default. |
 | **Displays** | Brightness for Apple displays (Studio Display) and for monitors that speak DDC/CI. DDC monitors also get input buttons, so you can flip a screen between the Mac and a console. A BenQ iScreenBar gets power, brightness, colour temperature and auto brightness. |
@@ -72,8 +74,8 @@ swift build            # debug build
 ```
 
 Launch arguments for the built app: `--log` prints state changes and one level line per second;
-`--selftest` exercises gain and sample-rate switching once; `--render DIR` (with `--selftest`)
-writes a PNG of the panel.
+`--selftest` exercises gain and sample-rate switching once; `--menutest` opens the menu and steps
+through the tabs, logging the menu size for each; `--render DIR` saves PNGs of the panel.
 
 ## Credits and licence
 

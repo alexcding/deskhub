@@ -227,9 +227,11 @@ enum AudioSystem {
 
     // MARK: Change notification
 
-    /// Calls `handler` on the main queue whenever a device is added or removed.
+    /// Calls `handler` on the main thread whenever a device is added or removed.
     static func onDevicesChanged(_ handler: @escaping @Sendable () -> Void) {
         var addr = address(kAudioHardwarePropertyDevices)
-        AudioObjectAddPropertyListenerBlock(systemObject, &addr, DispatchQueue.main) { _, _ in handler() }
+        AudioObjectAddPropertyListenerBlock(systemObject, &addr, DispatchQueue.global(qos: .utility)) { _, _ in
+            MainThread.run { handler() }
+        }
     }
 }

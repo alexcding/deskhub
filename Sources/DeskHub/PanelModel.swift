@@ -130,8 +130,14 @@ final class DisplayRowModel: Identifiable {
     nonisolated let id: String
     let name: String
     private(set) var control = Control.probing
-    /// Inputs the monitor can switch to; empty unless `control == .brightnessAndInputs`.
+    /// Inputs to offer, with the user's names applied and hidden ones left out;
+    /// empty unless `control == .brightnessAndInputs`.
     private(set) var inputs: [DisplayInput] = []
+    /// Every input the monitor lists, hidden ones included, with the user's names applied;
+    /// for the "edit inputs" list.
+    private(set) var allInputs: [DisplayInput] = []
+    /// Values of the inputs the user has hidden.
+    private(set) var hiddenInputs: Set<UInt8> = []
     /// The input last chosen from this app, if any. Monitors do not report their active input
     /// reliably, so this is a memory of the last click, not a live reading.
     private(set) var selectedInput: UInt8?
@@ -140,6 +146,7 @@ final class DisplayRowModel: Identifiable {
     @ObservationIgnored private let displayID: CGDirectDisplayID
     @ObservationIgnored private let settings: Settings
     @ObservationIgnored private var ddcMaximum = 100
+    @ObservationIgnored private var advertisedInputs: [DisplayInput] = []
 
     init(displayID: CGDirectDisplayID, name: String, settings: Settings) {
         id = "\(name)#\(displayID)"
@@ -173,6 +180,41 @@ final class DisplayRowModel: Identifiable {
         settings.displayInputs[name] = Int(input.value)
     }
 
+    /// Gives an input a name of the user's choosing ("Mac", "Switch"); an empty name restores the standard one.
+    func rename(_ input: DisplayInput, to name: String) {
+        let name = name.trimmingCharacters(in: .whitespaces)
+        var names = settings.displayInputNames[self.name] ?? [:]
+        names[String(input.value)] = name.isEmpty ? nil : name
+        settings.displayInputNames[self.name] = names
+        applyInputPreferences()
+    }
+
+    /// Hides an input the monitor lists but the user does not use, or shows it again.
+    func setHidden(_ input: DisplayInput, _ hidden: Bool) {
+        var values = Set(settings.displayHiddenInputs[name] ?? [])
+        if hidden {
+            values.insert(Int(input.value))
+        } else {
+            values.remove(Int(input.value))
+        }
+        settings.displayHiddenInputs[name] = values.isEmpty ? nil : values.sorted()
+        applyInputPreferences()
+    }
+
+    private func applyInputPreferences() {
+        let names = settings.displayInputNames[name] ?? [:]
+        let hidden = Set((settings.displayHiddenInputs[name] ?? []).map(UInt8.init(clamping:)))
+        let named = advertisedInputs.map { input -> DisplayInput in
+            var input = input
+            input.customName = names[String(input.value)]
+            return input
+        }
+        let visible = named.filter { !hidden.contains($0.value) }
+        if allInputs != named { allInputs = named }
+        if inputs != visible { inputs = visible }
+        if hiddenInputs != hidden { hiddenInputs = hidden }
+    }
+
     /// Reads the current brightness; on first call also finds out how the display is controlled.
     fileprivate func sync() {
         if AppleDisplay.supports(displayID) {
@@ -193,7 +235,8 @@ final class DisplayRowModel: Identifiable {
             self.storedBrightness = Double(reading.current) / Double(reading.maximum)
             self.control = .brightnessAndInputs
             DDC.shared.inputs(display: self.name) { [weak self] inputs in
-                self?.inputs = inputs
+                self?.advertisedInputs = inputs
+                self?.applyInputPreferences()
             }
         }
     }
@@ -228,6 +271,8 @@ final class PanelModel {
     private(set) var outputs: [AudioRowModel] = []
     private(set) var inputs: [AudioRowModel] = []
     private(set) var displays: [DisplayRowModel] = []
+    /// The Mac's default output device, for the Home tab's volume and mute; nil if it has no row.
+    private(set) var defaultOutput: AudioRowModel?
 
     private var storedEnabled: Bool
     private var storedInputUID: String
@@ -251,7 +296,7 @@ final class PanelModel {
         storedOutputUID = settings.outputUID ?? ""
         storedGainDB = settings.gainDB
         storedCeilingDB = settings.ceilingDB
-        storedTab = settings.panelTab.flatMap(PanelTab.init) ?? .redirect
+        storedTab = settings.panelTab.flatMap(PanelTab.init) ?? .home
         pcs = PCListModel(settings: settings)
         stateChanged()
     }
@@ -455,6 +500,8 @@ final class PanelModel {
         let defaultInput = AudioSystem.defaultDevice(input: true)?.uid
         outputs = rows(outputs, for: devices.filter { $0.outputChannels > 0 }, isInput: false, defaultUID: defaultOutput)
         inputs = rows(inputs, for: devices.filter { $0.inputChannels > 0 }, isInput: true, defaultUID: defaultInput)
+        let currentDefault = outputs.first { $0.isDefault }
+        if self.defaultOutput !== currentDefault { self.defaultOutput = currentDefault }
         syncDisplays()
     }
 

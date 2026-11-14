@@ -47,7 +47,7 @@ final class LightBar {
     private var manager: IOHIDManager
     private var device: IOHIDDevice?
     private let inputBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: 64)
-    private var pendingAfterPowerOn: DispatchWorkItem?
+    private var pendingAfterPowerOn: Timer?
 
     init() {
         manager = Self.makeManager()
@@ -59,7 +59,7 @@ final class LightBar {
     // MARK: Commands
 
     func setPower(_ on: Bool) {
-        pendingAfterPowerOn?.cancel()
+        pendingAfterPowerOn?.invalidate()
         guard sendPower(on) || (reconnect() && sendPower(on)) else { return }
         status?.isOn = on
     }
@@ -96,9 +96,7 @@ final class LightBar {
             }
             lamp.status?.isAutoLight = enabled
             // Auto light changes the brightness on its own; read the result back shortly after.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak lamp] in
-                MainActor.assumeIsolated { _ = lamp?.requestStatus() }
-            }
+            MainThread.run(after: 0.35) { [weak lamp] in _ = lamp?.requestStatus() }
         }
     }
 
@@ -115,19 +113,15 @@ final class LightBar {
 
     /// The firmware ignores adjustments while the lamp is off, so turn it on first and wait.
     private func whenOn(_ action: @escaping @MainActor (LightBar) -> Void) {
-        pendingAfterPowerOn?.cancel()
+        pendingAfterPowerOn?.invalidate()
         guard status?.isOn == false else {
             action(self)
             return
         }
         setPower(true)
-        let work = DispatchWorkItem { [weak self] in
-            MainActor.assumeIsolated {
-                if let self { action(self) }
-            }
+        pendingAfterPowerOn = MainThread.run(after: 0.5) { [weak self] in
+            if let self { action(self) }
         }
-        pendingAfterPowerOn = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: work)
     }
 
     @discardableResult
