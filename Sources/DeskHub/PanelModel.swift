@@ -147,6 +147,8 @@ final class DisplayRowModel: Identifiable {
     @ObservationIgnored private let settings: Settings
     @ObservationIgnored private var ddcMaximum = 100
     @ObservationIgnored private var advertisedInputs: [DisplayInput] = []
+    @ObservationIgnored private var probeInFlight = false
+    @ObservationIgnored private var lastProbe = Date.distantPast
 
     init(displayID: CGDirectDisplayID, name: String, settings: Settings) {
         id = "\(name)#\(displayID)"
@@ -224,11 +226,25 @@ final class DisplayRowModel: Identifiable {
             }
             return
         }
-        guard control == .probing else { return }
+        // Ask the monitor over DDC. A monitor that is busy switching inputs or has just been
+        // reconnected can miss a request, so a failed probe is retried every few seconds rather
+        // than being treated as final.
+        guard !probeInFlight else { return }
+        switch control {
+        case .probing:
+            break
+        case .unsupported:
+            guard Date().timeIntervalSince(lastProbe) > 5 else { return }
+        case .brightness, .brightnessAndInputs:
+            return
+        }
+        probeInFlight = true
+        lastProbe = Date()
         DDC.shared.read(display: name, code: DDC.brightnessCode) { [weak self] reading in
             guard let self else { return }
+            self.probeInFlight = false
             guard let reading, reading.maximum > 0 else {
-                self.control = .unsupported
+                if self.control != .unsupported { self.control = .unsupported }
                 return
             }
             self.ddcMaximum = reading.maximum

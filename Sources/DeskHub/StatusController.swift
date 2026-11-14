@@ -66,14 +66,49 @@ final class StatusController: NSObject, NSMenuDelegate {
     }
 
     private func updateIcon() {
-        // A group of panels for "everything on the desk"; filled while the audio redirect is running.
         let running = redirector.isRunning
-        let image = NSImage(
-            systemSymbolName: running ? "rectangle.3.group.fill" : "rectangle.3.group",
-            accessibilityDescription: running ? "DeskHub, audio redirect on" : "DeskHub, audio redirect off")
-        image?.isTemplate = true
+        let image = Self.menuBarIcon(active: running)
+        image.accessibilityDescription = running ? "DeskHub, audio redirect on" : "DeskHub, audio redirect off"
         statusItem.button?.image = image
-        statusItem.button?.title = image == nil ? "DeskHub" : ""
+        statusItem.button?.title = ""
+    }
+
+    /// The menu bar icon: a monitor outline with two soft bars inside, a short one above a long
+    /// one. Neither bar is solid; the upper is the stronger of the two, and both dim while the
+    /// audio redirect is off. Drawn on a 24-unit grid and scaled to 18 pt, as a template image
+    /// so the system tints it for light, dark and selected menu bars.
+    static func menuBarIcon(active: Bool) -> NSImage {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
+            let scale: CGFloat = 18.0 / 24.0
+            func rect(_ x: CGFloat, _ y: CGFloat, _ width: CGFloat, _ height: CGFloat) -> NSRect {
+                NSRect(x: x * scale, y: y * scale, width: width * scale, height: height * scale)
+            }
+            func point(_ x: CGFloat, _ y: CGFloat) -> NSPoint {
+                NSPoint(x: x * scale, y: y * scale)
+            }
+
+            NSColor.black.setStroke()
+            let screen = NSBezierPath(roundedRect: rect(2.5, 3.5, 19, 13), xRadius: 2.3 * scale, yRadius: 2.3 * scale)
+            screen.lineWidth = 1.4
+            screen.stroke()
+
+            let stand = NSBezierPath()
+            stand.move(to: point(12, 16.5))
+            stand.line(to: point(12, 19.7))
+            stand.move(to: point(8, 20.5))
+            stand.line(to: point(16, 20.5))
+            stand.lineWidth = 1.4
+            stand.lineCapStyle = .round
+            stand.stroke()
+
+            NSColor.black.withAlphaComponent(active ? 0.6 : 0.32).setFill()
+            NSBezierPath(roundedRect: rect(6.2, 6.4, 7.5, 2.9), xRadius: 1.45 * scale, yRadius: 1.45 * scale).fill()
+            NSColor.black.withAlphaComponent(active ? 0.3 : 0.16).setFill()
+            NSBezierPath(roundedRect: rect(6.2, 10.6, 11.6, 2.9), xRadius: 1.45 * scale, yRadius: 1.45 * scale).fill()
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 
     /// Resizes the menu item to the panel's new height; the menu re-lays itself out, also while open.
