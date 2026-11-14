@@ -1,0 +1,194 @@
+import Foundation
+import Observation
+
+/// The app's state, one view model per feature, plus navigation and the login item. Owned by
+/// the app delegate; views take it (or one of its feature models) as a plain `let`.
+///
+/// Lifecycle: nothing is read from the system until a presenter (the menu panel or the Settings
+/// window) appears. While at least one is visible this object runs the only timers: the meter
+/// at 10 Hz and a full refresh every second. Feature view models have no timers of their own.
+@MainActor
+@Observable
+final class AppViewModel: AssignsChanges {
+    let redirect: RedirectViewModel
+    let sound: SoundViewModel
+    let displays: DisplaysViewModel
+    /// The monitor light bar; check `lightBar.isConnected` before showing its controls.
+    let lightBar: LightBarModel
+    /// Philips Hue lights that follow the light bar.
+    let hue: HueViewModel
+    /// Saved PCs with Wake-on-LAN.
+    let pcs: PCsViewModel
+
+    /// True while another program (iScreen Menu) is running that automates the lamp. DeskHub
+    /// holds its own lamp automation back until that program quits.
+    private(set) var isLampAutomationBlocked = false
+
+    /// The section the Settings window shows.
+    var settingsSection = SettingsSection.redirect
+    private var storedTab: PanelTab
+    private var storedStartAtLogin = false
+
+    /// Set by the app: shows the Settings window (and closes the menu first).
+    @ObservationIgnored var onShowSettings: (() -> Void)?
+
+    @ObservationIgnored private let settings: Settings
+    @ObservationIgnored private let loginItem: any LoginItemService
+    @ObservationIgnored private let isOtherLampAppRunning: @MainActor () -> Bool
+    @ObservationIgnored private var presenters = 0
+    @ObservationIgnored private var meterTimer: Timer?
+    @ObservationIgnored private var refreshTimer: Timer?
+
+    init(
+        settings: Settings,
+        redirector: any RedirectControlling,
+        audio: any AudioDeviceService = LiveAudioDeviceService(),
+        displayService: any DisplayService = LiveDisplayService(),
+        network: any PCNetworkService = LivePCNetworkService(),
+        loginItem: any LoginItemService = LiveLoginItemService(),
+        lightBar: LightBarModel? = nil,
+        hue: HueViewModel? = nil,
+        isOtherLampAppRunning: @escaping @MainActor () -> Bool = SystemActions.isOtherLampAppRunning,
+        now: @escaping () -> Date = Date.init,
+        runAfter: @escaping RunAfter = SystemActions.runAfter,
+        openPrivacySettings: @escaping @MainActor () -> Void = SystemActions.openMicrophonePrivacySettings
+    ) {
+        self.settings = settings
+        self.loginItem = loginItem
+        self.isOtherLampAppRunning = isOtherLampAppRunning
+        let lightBar = lightBar ?? LightBarModel()
+        let hue = hue ?? HueViewModel()
+        self.lightBar = lightBar
+        self.hue = hue
+        // Hue lights follow whatever the lamp does, whether DeskHub or the lamp's own buttons changed it.
+        lightBar.onBrightnessChange = { [weak hue] in hue?.lampBrightnessChanged($0) }
+        lightBar.onTemperatureChange = { [weak hue] in hue?.lampTemperatureChanged($0) }
+        redirect = RedirectViewModel(
+            settings: settings, redirector: redirector, audio: audio, openPrivacySettings: openPrivacySettings)
+        sound = SoundViewModel(audio: audio)
+        displays = DisplaysViewModel(settings: settings, service: displayService, now: now, runAfter: runAfter)
+        pcs = PCsViewModel(settings: settings, network: network, now: now, runAfter: runAfter)
+        storedTab = settings.panelTab.flatMap(PanelTab.init) ?? .home
+    }
+
+    // MARK: Navigation and app settings
+
+    /// The tab being shown; remembered between launches.
+    var tab: PanelTab {
+        get { storedTab }
+        set {
+            storedTab = newValue
+            settings.panelTab = newValue.rawValue
+        }
+    }
+
+    var startAtLogin: Bool {
+        get { storedStartAtLogin }
+        set {
+            do {
+                try loginItem.setEnabled(newValue)
+            } catch {
+                Log.write("login item change failed: \(error)")
+            }
+            settings.loginItemConfigured = true
+            storedStartAtLogin = loginItem.isEnabled
+        }
+    }
+
+    /// Opens the Settings window on a section. Used for everything that needs typing or
+    /// pop-up lists, which do not work inside a menu.
+    func showSettings(_ section: SettingsSection) {
+        settingsSection = section
+        onShowSettings?()
+    }
+
+    // MARK: Lamp automation
+
+    /// Starts the lamp's background automation (sleep sync, brightness follow, auto colour,
+    /// ambient rules) unless another lamp program is running. Safe to call repeatedly: it is
+    /// called at launch and on every refresh, so automation begins once the other program quits.
+    func startLampAutomationIfPossible() {
+        let blocked = isOtherLampAppRunning()
+        assign(\.isLampAutomationBlocked, blocked)
+        guard !blocked, !lightBar.isAutomationRunning else { return }
+        lightBar.startAutomation()
+    }
+
+    // MARK: Lifecycle (called by the status item controller and the Settings window)
+
+    /// True while the panel or the Settings window is on screen (live updates are running).
+    var isPresented: Bool { presenters > 0 }
+
+    /// Start live updates while the panel is on screen.
+    func panelDidOpen() {
+        presenterAppeared()
+    }
+
+    func panelDidClose() {
+        presenterDisappeared()
+    }
+
+    /// The Settings window was shown or closed; it needs the same live updates as the panel.
+    func settingsDidOpen() {
+        presenterAppeared()
+    }
+
+    func settingsDidClose() {
+        presenterDisappeared()
+    }
+
+    /// The redirect's state changed; refresh the status line.
+    func stateChanged() {
+        redirect.stateChanged()
+    }
+
+    /// Forget display rows so they are probed again (displays were added or removed).
+    func displaysChanged() {
+        displays.displaysChanged()
+    }
+
+    /// Re-reads everything from the system.
+    func refresh() {
+        redirect.refresh()
+        assign(\.storedStartAtLogin, loginItem.isEnabled)
+        sound.refresh()
+        displays.refresh()
+        lightBar.refresh()
+        startLampAutomationIfPossible()
+        pcs.refresh()
+        redirect.updateMeter()
+    }
+
+    private func presenterAppeared() {
+        presenters += 1
+        refresh()
+        guard presenters == 1 else { return }
+        meterTimer = repeating(every: 0.1) { $0.redirect.updateMeter() }
+        refreshTimer = repeating(every: 1) { $0.refresh() }
+    }
+
+    private func presenterDisappeared() {
+        presenters = max(0, presenters - 1)
+        guard presenters == 0 else { return }
+        meterTimer?.invalidate()
+        refreshTimer?.invalidate()
+        meterTimer = nil
+        refreshTimer = nil
+    }
+
+    /// A repeating timer in the common run-loop modes, so it also fires while the menu is open.
+    /// It stops itself if this object goes away.
+    private func repeating(every interval: TimeInterval, _ body: @escaping @MainActor (AppViewModel) -> Void) -> Timer {
+        let timer = Timer(timeInterval: interval, repeats: true) { [weak self] timer in
+            MainActor.assumeIsolated {
+                guard let self else {
+                    timer.invalidate()
+                    return
+                }
+                body(self)
+            }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        return timer
+    }
+}

@@ -25,6 +25,10 @@
     <key>NSMicrophoneUsageDescription</key>
     <string>DeskHub plays the selected audio input through the selected output.</string>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>DeskHub wakes your saved PCs and checks whether they are online on the local network.</string>
+    <string>DeskHub wakes your saved PCs, checks whether they are online, and talks to your Philips Hue bridge on the local network.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_hue._tcp</string>
+    </array>
 </dict>
 </plist>

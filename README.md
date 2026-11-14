@@ -11,11 +11,22 @@ icon for a standard menu with the control panel at the top.
 
 | Tab | Controls |
 | --- | --- |
-| **Home** | The everyday controls in one place, grouped by Audio, Screen, Light and PC: redirect on/off, speaker volume, monitor input and brightness, lamp, and Wake buttons. |
-| **Redirect** | Plays any audio input through any output, for example a USB S/PDIF receiver into USB speakers. Gain (0–60 dB), a limiter, sample rate, and live input/output meters. It restarts by itself after unplugging, sleep, or a stalled device. |
+| **Home** | The everyday controls in one place, grouped by Audio, Screen, Light and PC: redirect on/off, speaker volume and mute, monitor input and brightness, lamp, and Wake buttons. |
+| **Redirect** | Live input/output meters and gain for the audio redirect. |
 | **Sound** | Every output and input device with a volume slider and mute, and one click to make it the Mac's default. |
-| **Displays** | Brightness for Apple displays (Studio Display) and for monitors that speak DDC/CI. DDC monitors also get input buttons, so you can flip a screen between the Mac and a console. A BenQ iScreenBar gets power, brightness, colour temperature and auto brightness. |
+| **Displays** | Brightness for Apple displays (Studio Display) and for monitors that speak DDC/CI, input buttons for DDC monitors, and the light bar's basic controls. |
 | **PCs** | Saved PCs with an online/offline dot and a Wake button (Wake-on-LAN). |
+
+Everything that needs typing or lists lives in the **Settings** window (⌘, from the menu):
+
+- **Redirect**: which input plays through which output, sample rate, limiter ceiling. The redirect
+  restarts by itself after unplugging, sleep, or a stalled device.
+- **Displays**: name each monitor input ("Mac", "Switch") and hide the ones you do not use.
+- **Light Bar** (BenQ iScreenBar): power, brightness, colour temperature, auto light, video mode;
+  sleep sync and brightness follow with a Studio Display; automatic colour temperature by time of
+  day or True Tone; ambient-light rules with calibration points; presence detection; presets and
+  per-app modes; and Philips Hue lights that follow the lamp.
+- **PCs**: add, edit and remove PCs, and scan the network to pick one from a list.
 
 ## Requirements
 
@@ -64,22 +75,36 @@ On first launch macOS asks for:
   sandboxed or distributed through the Mac App Store.
 - The redirect raises the noise floor along with the signal when you add gain; fix a quiet
   source at the source if you can.
-- Avoid running another program that writes iScreenBar settings automatically at the same time.
+- Avoid running another program that automates the iScreenBar at the same time. DeskHub pauses its
+  own lamp automation while iScreen Menu is running.
 
 ## Development
 
 ```sh
 swift build            # debug build
+swift test             # unit tests
 ./build.sh             # release .app in build/
 ```
 
+Source layout under `Sources/DeskHub`:
+
+- `App/`: the AppKit shell (status item, menu, Settings window).
+- `Services/`: system access behind protocols (audio devices, the redirect engine, displays and
+  DDC, the light bar, Hue, the PC network), each with a live implementation.
+- `ViewModels/`: one `@Observable` view model per feature. They take the service protocols, do no
+  work in `init`, and are refreshed by `AppViewModel`, which owns the only timers.
+- `Views/`: SwiftUI views for the menu panel and the Settings window.
+
+Tests in `Tests/DeskHubTests` drive the view models through fakes of the service protocols.
+
 Launch arguments for the built app: `--log` prints state changes and one level line per second;
 `--selftest` exercises gain and sample-rate switching once; `--menutest` opens the menu and steps
-through the tabs, logging the menu size for each; `--render DIR` saves PNGs of the panel.
+through the tabs, logging the menu size for each; `--scantest` runs one network scan and logs the
+counts; `--render DIR` saves PNGs of the panel.
 
 ## Credits and licence
 
-MIT, see [LICENSE](LICENSE). The iScreenBar protocol code is adapted from
+MIT, see [LICENSE](LICENSE). The light bar and Hue code is adapted from
 [iScreenBar-StudioDisplay-Sync](https://github.com/rogerbush007-a11y/iScreenBar-StudioDisplay-Sync)
 (MIT); see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 

@@ -322,3 +322,110 @@ enum PCStatusChecker {
         return Result(statuses: statuses, ips: ips, didSweep: didSweep)
     }
 }
+
+/// Finds a human-readable name for a LAN address: reverse DNS first, then NetBIOS. Blocking.
+enum HostNameResolver {
+    /// Best-effort device name for an IP: reverse DNS, then NetBIOS (Windows). nil if none.
+    static func name(forIP ip: String) -> String? {
+        if let n = reverseDNS(ip) { return n }
+        if let n = netbios(ip) { return n }
+        return nil
+    }
+
+    /// Reverse DNS (PTR) via the system resolver. Returns the short host label.
+    private static func reverseDNS(_ ip: String) -> String? {
+        var sa = sockaddr_in()
+        sa.sin_family = sa_family_t(AF_INET)
+        sa.sin_addr.s_addr = inet_addr(ip)
+        guard sa.sin_addr.s_addr != INADDR_NONE else { return nil }
+        var hostBuf = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+        let rc = withUnsafePointer(to: &sa) { p in
+            p.withMemoryRebound(to: sockaddr.self, capacity: 1) { sp in
+                getnameinfo(sp, socklen_t(MemoryLayout<sockaddr_in>.size),
+                            &hostBuf, socklen_t(hostBuf.count), nil, 0, NI_NAMEREQD)
+            }
+        }
+        guard rc == 0 else { return nil }
+        let full = String(cString: hostBuf)
+        if full.isEmpty || full == ip { return nil }
+        return full.split(separator: ".").first.map(String.init) ?? full   // strip .local / domain
+    }
+
+    /// Native NetBIOS node-status query on UDP 137 (the nbtscan technique). Fast 1.2 s timeout.
+    /// Returns the workstation name for any Windows PC with NetBIOS over TCP/IP enabled.
+    private static func netbios(_ ip: String) -> String? {
+        let fd = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+        guard fd >= 0 else { return nil }
+        defer { close(fd) }
+        var tv = timeval(tv_sec: 1, tv_usec: 200_000)
+        setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = UInt16(137).bigEndian
+        addr.sin_addr.s_addr = inet_addr(ip)
+        guard addr.sin_addr.s_addr != INADDR_NONE else { return nil }
+
+        // NBSTAT query for the wildcard name "*".
+        var q: [UInt8] = [0,0, 0,0, 0,1, 0,0, 0,0, 0,0]   // tid, flags, qd=1, an/ns/ar=0
+        let wildcard: [UInt8] = [0x2A] + Array(repeating: 0, count: 15)
+        var enc = [UInt8]()
+        for b in wildcard { enc.append((b >> 4) + 0x41); enc.append((b & 0x0F) + 0x41) }
+        q.append(0x20); q.append(contentsOf: enc); q.append(0x00)
+        q.append(contentsOf: [0x00, 0x21])               // type NBSTAT
+        q.append(contentsOf: [0x00, 0x01])               // class IN
+
+        let sent = q.withUnsafeBytes { raw in
+            withUnsafePointer(to: &addr) { ap in
+                ap.withMemoryRebound(to: sockaddr.self, capacity: 1) { sp in
+                    sendto(fd, raw.baseAddress, raw.count, 0, sp, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+        }
+        guard sent == q.count else { return nil }
+
+        var buf = [UInt8](repeating: 0, count: 1024)
+        let n = recv(fd, &buf, buf.count, 0)
+        guard n > 57 else { return nil }
+        let count = Int(buf[56])
+        var off = 57
+        for _ in 0..<count {
+            guard off + 18 <= n else { break }
+            let suffix = buf[off + 15]
+            let flags = (UInt16(buf[off + 16]) << 8) | UInt16(buf[off + 17])
+            let isGroup = (flags & 0x8000) != 0
+            if suffix == 0x00 && !isGroup {              // unique workstation name
+                let name = String(bytes: buf[off..<off + 15], encoding: .ascii)?
+                    .trimmingCharacters(in: .whitespaces)
+                if let name, !name.isEmpty { return name }
+            }
+            off += 18
+        }
+        return nil
+    }
+}
+
+/// A device seen on the local network during a scan.
+struct DiscoveredDevice: Identifiable, Equatable, Sendable {
+    let ip: String
+    let mac: String      // canonical form, "aa:bb:cc:dd:ee:ff"
+    var name: String     // "" until resolved
+    var id: String { mac }
+}
+
+enum LANScanner {
+    /// Blocking (up to about 12 s): ping-sweeps the local /24, reads the ARP table on the
+    /// subnet's interface and returns the devices sorted by numeric IP, names empty.
+    static func scan() -> [DiscoveredDevice] {
+        LANNetwork.pingSweep()
+        let map = ARPTable.arpMapByMAC(onInterface: LANNetwork.subnetInterface())   // canonMAC -> ip
+        return map.map { DiscoveredDevice(ip: $0.value, mac: $0.key, name: "") }
+            .sorted { ipLess($0.ip, $1.ip) }
+    }
+
+    /// Numeric comparison of two dotted IPv4 strings (the reference's `ipLess`).
+    static func ipLess(_ a: String, _ b: String) -> Bool {
+        a.split(separator: ".").compactMap { Int($0) }
+            .lexicographicallyPrecedes(b.split(separator: ".").compactMap { Int($0) })
+    }
+}

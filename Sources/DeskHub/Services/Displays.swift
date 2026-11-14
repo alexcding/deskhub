@@ -117,11 +117,15 @@ final class DDC: @unchecked Sendable {
         }
     }
 
-    /// The switchable inputs the display advertises, or a standard set if it does not say.
-    func inputs(display: String, completion: @escaping @MainActor @Sendable ([DisplayInput]) -> Void) {
+    /// The switchable inputs the display advertises. If it could not be asked (a dropped
+    /// request), a standard set is returned with `advertised` false so the caller can ask again.
+    func inputs(
+        display: String,
+        completion: @escaping @MainActor @Sendable (_ inputs: [DisplayInput], _ advertised: Bool) -> Void
+    ) {
         queue.async {
-            let inputs = self.loadInputs(display: Self.key(display))
-            MainThread.run { completion(inputs) }
+            let (inputs, advertised) = self.loadInputs(display: Self.key(display))
+            MainThread.run { completion(inputs, advertised) }
         }
     }
 
@@ -226,12 +230,14 @@ final class DDC: @unchecked Sendable {
         _ = transfer(display: display, payload: [0x03, code, UInt8(value >> 8), UInt8(value & 0xFF)], replyLength: 0)
     }
 
-    private func loadInputs(display: String) -> [DisplayInput] {
-        if let cached = inputsCache[display] { return cached }
+    /// Only a list the monitor actually reported is cached; the fallback never is, so a
+    /// transient failure does not become permanent.
+    private func loadInputs(display: String) -> (inputs: [DisplayInput], advertised: Bool) {
+        if let cached = inputsCache[display] { return (cached, true) }
         let advertised = parseInputs(capabilities(display: display))
-        let inputs = advertised.isEmpty ? DisplayInput.fallback : advertised
-        inputsCache[display] = inputs
-        return inputs
+        guard !advertised.isEmpty else { return (DisplayInput.fallback, false) }
+        inputsCache[display] = advertised
+        return (advertised, true)
     }
 
     /// Reads the capabilities string, which arrives in fragments of up to 32 bytes.

@@ -1,6 +1,5 @@
 import AppKit
 import AVFoundation
-import ServiceManagement
 
 // Launch arguments:
 //   --log        print state changes and one level line per second to stdout
@@ -8,6 +7,7 @@ import ServiceManagement
 //   --render DIR write panel.png of the panel into DIR (with --selftest)
 //   --menutest   open the menu, step through the tabs, log the menu size per tab (implies --log);
 //                with --render DIR also saves one PNG per tab
+//   --scantest   run one network scan and log how many devices and names were found (implies --log)
 
 @main
 enum Main {
@@ -26,15 +26,16 @@ enum Main {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settings = Settings()
     private lazy var redirector = Redirector(settings: settings)
-    private lazy var panelModel = PanelModel(settings: settings, redirector: redirector)
+    private lazy var appModel = AppViewModel(settings: settings, redirector: redirector)
     private var statusController: StatusController?
+    private lazy var settingsWindow = SettingsWindowController(model: appModel)
     private var tickTimer: Timer?
     private var pendingDeviceChange: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let arguments = CommandLine.arguments
         Log.enabled = arguments.contains("--log") || arguments.contains("--selftest")
-            || arguments.contains("--menutest")
+            || arguments.contains("--menutest") || arguments.contains("--scantest")
 
         if let bundleID = Bundle.main.bundleIdentifier,
            NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).count > 1 {
@@ -44,23 +45,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         settings.adoptSystemDefaultsIfNeeded()
-        let controller = StatusController(model: panelModel, redirector: redirector)
+        settings.importWakeMenuPCsIfNeeded()
+        settings.importIScreenMenuSettingsIfNeeded()
+        let controller = StatusController(model: appModel, redirector: redirector)
         statusController = controller
         redirector.onStateChange = { [weak controller] in controller?.stateChanged() }
+        appModel.onShowSettings = { [weak self] in
+            self?.statusController?.closeMenu()
+            self?.settingsWindow.show()
+        }
 
         AudioSystem.onDevicesChanged { [weak self] in
             MainActor.assumeIsolated { self?.devicesChanged() }
         }
+        // `queue: nil` plus MainThread.run: the main operation queue is not drained while the
+        // menu is open, so a monitor plugged in then would go unnoticed until it closed.
         NSWorkspace.shared.notificationCenter.addObserver(
-            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: nil
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.after(2) { $0.redirector.reconcile(forceRestart: true) } }
+            MainThread.run {
+                MainThread.run(after: 2) { self?.redirector.reconcile(forceRestart: true) }
+            }
         }
 
         NotificationCenter.default.addObserver(
-            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
+            forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: nil
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.panelModel.displaysChanged() }
+            MainThread.run { self?.appModel.displaysChanged() }
         }
 
         let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
@@ -71,6 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         registerLoginItemOnFirstLaunch()
         requestPermission()
+        appModel.startLampAutomationIfPossible()
 
         let renderDirectory = arguments.firstIndex(of: "--render").flatMap {
             arguments.indices.contains($0 + 1) ? arguments[$0 + 1] : nil
@@ -78,8 +90,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if arguments.contains("--selftest") {
             runSelfTest(renderDirectory: renderDirectory)
         }
+        if arguments.contains("--scantest") {
+            MainThread.run(after: 2) { [weak self] in self?.runScanTest() }
+        }
         if arguments.contains("--menutest") {
-            after(3) { $0.statusController?.runMenuTest(directory: renderDirectory) }
+            MainThread.run(after: 3) { [weak self] in self?.statusController?.runMenuTest(directory: renderDirectory) }
         }
     }
 
@@ -115,7 +130,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func registerLoginItemOnFirstLaunch() {
         guard !settings.loginItemConfigured, Bundle.main.bundlePath.hasPrefix("/Applications/") else { return }
         do {
-            try SMAppService.mainApp.register()
+            try LiveLoginItemService().setEnabled(true)
             settings.loginItemConfigured = true
             Log.write("registered as login item")
         } catch {
@@ -141,42 +156,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             + "out \(dB(levels.outputRMS)) rms \(dB(levels.outputPeak)) peak")
     }
 
-    private func after(_ seconds: Double, _ body: @escaping @MainActor (AppDelegate) -> Void) {
-        MainThread.run(after: seconds) { [weak self] in
-            if let self { body(self) }
-        }
-    }
 
     // MARK: Self-test
+
+    /// Runs the PCs network scan once and logs what it found, without listing addresses.
+    private func runScanTest() {
+        let pcs = appModel.pcs
+        Log.write("scantest: scanning (up to about 12 s)")
+        pcs.scan()
+        func report(attempt: Int) {
+            MainThread.run(after: 1) {
+                if pcs.isScanning, attempt < 30 {
+                    report(attempt: attempt + 1)
+                    return
+                }
+                Log.write("scantest: \(pcs.discovered.count) devices found")
+                // Names arrive afterwards as reverse DNS and NetBIOS answer.
+                MainThread.run(after: 6) {
+                    let named = pcs.discovered.filter { !$0.name.isEmpty }.count
+                    let saved = pcs.discovered.filter { pcs.isSaved($0) }.count
+                    Log.write("scantest: \(named) of \(pcs.discovered.count) have names, \(saved) already saved; done")
+                }
+            }
+        }
+        report(attempt: 0)
+    }
 
     /// Drives the same code paths as the menu: gain change, sample-rate switch and back.
     private func runSelfTest(renderDirectory: String?) {
         let originalGain = settings.gainDB
-        after(5) { app in
+        MainThread.run(after: 5) { [weak self] in
+            guard let self else { return }
             Log.write("selftest: gain \(originalGain) -> \(originalGain - 10) dB")
-            app.settings.gainDB = originalGain - 10
-            app.redirector.reconcile()
+            self.settings.gainDB = originalGain - 10
+            self.redirector.reconcile()
         }
-        after(8) { app in
-            app.settings.gainDB = originalGain
-            app.redirector.reconcile()
-            let rates = app.redirector.availableSampleRates()
-            let current = app.redirector.currentSampleRate()
+        MainThread.run(after: 8) { [weak self] in
+            guard let self else { return }
+            self.settings.gainDB = originalGain
+            self.redirector.reconcile()
+            let rates = self.redirector.availableSampleRates()
+            let current = self.redirector.currentSampleRate()
             Log.write("selftest: gain restored; rates \(rates.map(formatSampleRate)), "
                 + "current \(current.map(formatSampleRate) ?? "?")")
             guard let current, let other = rates.first(where: { $0 != current }) else {
                 Log.write("selftest: no alternative sample rate to try")
                 return
             }
-            app.redirector.setSampleRate(other)
-            app.after(4) { app in
+            self.redirector.setSampleRate(other)
+            MainThread.run(after: 4) { [weak self] in
                 Log.write("selftest: switching back to \(formatSampleRate(current))")
-                app.redirector.setSampleRate(current)
+                self?.redirector.setSampleRate(current)
             }
         }
-        after(16) { app in
+        MainThread.run(after: 16) { [weak self] in
             if let renderDirectory {
-                app.statusController?.renderPanel(to: "\(renderDirectory)/panel.png")
+                self?.statusController?.renderPanel(to: "\(renderDirectory)/panel.png")
             }
             Log.write("selftest: done")
         }

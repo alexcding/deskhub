@@ -6,5 +6,6 @@ let package = Package(
     platforms: [.macOS("15.0")],
     targets: [
         .executableTarget(name: "DeskHub", path: "Sources/DeskHub"),
+        .testTarget(name: "DeskHubTests", dependencies: ["DeskHub"], path: "Tests/DeskHubTests"),
     ]
 )

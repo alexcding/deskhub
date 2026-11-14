@@ -4,7 +4,7 @@ import SwiftUI
 /// The panel as it sits in the menu: at its natural height, reporting that height whenever it
 /// changes (for example on a tab switch) so the menu item can be resized to match.
 private struct MenuPanel: View {
-    let model: PanelModel
+    let model: AppViewModel
     let onHeightChange: (CGFloat) -> Void
 
     var body: some View {
@@ -21,10 +21,7 @@ private struct MenuPanel: View {
 /// The menu bar item and its menu: the panel as the top item, native items below it.
 @MainActor
 final class StatusController: NSObject, NSMenuDelegate {
-    /// Must match the width PanelView lays itself out at.
-    private static let panelWidth: CGFloat = 380
-
-    private let model: PanelModel
+    private let model: AppViewModel
     private let redirector: Redirector
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let menu = NSMenu()
@@ -32,7 +29,7 @@ final class StatusController: NSObject, NSMenuDelegate {
     private var panelView: NSHostingView<MenuPanel>?
     private let loginItem = NSMenuItem(title: "Start at Login", action: nil, keyEquivalent: "")
 
-    init(model: PanelModel, redirector: Redirector) {
+    init(model: AppViewModel, redirector: Redirector) {
         self.model = model
         self.redirector = redirector
         super.init()
@@ -40,12 +37,14 @@ final class StatusController: NSObject, NSMenuDelegate {
         let panelView = NSHostingView(rootView: MenuPanel(model: model) { [weak self] height in
             self?.panelHeightChanged(height)
         })
-        panelView.setFrameSize(NSSize(width: Self.panelWidth, height: max(panelView.fittingSize.height, 200)))
+        panelView.setFrameSize(NSSize(width: PanelMetrics.width, height: max(panelView.fittingSize.height, 200)))
         self.panelView = panelView
         panelItem.view = panelView
 
         loginItem.target = self
         loginItem.action = #selector(toggleStartAtLogin)
+        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
+        settingsItem.target = self
         let quitItem = NSMenuItem(title: "Quit DeskHub", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         quitItem.target = NSApp
 
@@ -53,9 +52,12 @@ final class StatusController: NSObject, NSMenuDelegate {
         menu.autoenablesItems = false
         menu.addItem(panelItem)
         menu.addItem(.separator())
+        menu.addItem(settingsItem)
         menu.addItem(loginItem)
+        menu.addItem(.separator())
         menu.addItem(quitItem)
         statusItem.menu = menu
+        model.stateChanged()
         updateIcon()
     }
 
@@ -114,8 +116,17 @@ final class StatusController: NSObject, NSMenuDelegate {
     /// Resizes the menu item to the panel's new height; the menu re-lays itself out, also while open.
     private func panelHeightChanged(_ height: CGFloat) {
         guard let panelView, height > 0, abs(panelView.frame.height - height) > 0.5 else { return }
-        panelView.setFrameSize(NSSize(width: Self.panelWidth, height: height))
+        panelView.setFrameSize(NSSize(width: PanelMetrics.width, height: height))
         menu.itemChanged(panelItem)
+    }
+
+    /// Closes the menu if it is open (the Settings window is about to take over).
+    func closeMenu() {
+        menu.cancelTracking()
+    }
+
+    @objc private func openSettings() {
+        model.showSettings(model.settingsSection)
     }
 
     @objc private func toggleStartAtLogin() {
@@ -157,11 +168,11 @@ final class StatusController: NSObject, NSMenuDelegate {
     func runMenuTest(directory: String?) {
         let tabs = PanelTab.allCases
         for (index, tab) in tabs.enumerated() {
-            schedule(after: 1.0 + Double(index) * 1.2) { controller in
-                controller.model.tab = tab
+            MainThread.run(after: 1.0 + Double(index) * 1.2) { [weak self] in
+                self?.model.tab = tab
             }
-            schedule(after: 1.9 + Double(index) * 1.2) { controller in
-                guard let panel = controller.panelView else { return }
+            MainThread.run(after: 1.9 + Double(index) * 1.2) { [weak self] in
+                guard let controller = self, let panel = controller.panelView else { return }
                 let window = panel.window
                 Log.write("menutest: tab \(tab.rawValue) panel \(Int(panel.frame.width))x\(Int(panel.frame.height)) "
                     + "fitting \(Int(panel.fittingSize.height)) "
@@ -171,22 +182,12 @@ final class StatusController: NSObject, NSMenuDelegate {
                 }
             }
         }
-        schedule(after: 1.5 + Double(tabs.count) * 1.2) { controller in
-            controller.menu.cancelTracking()
+        MainThread.run(after: 1.5 + Double(tabs.count) * 1.2) { [weak self] in
+            self?.menu.cancelTracking()
             Log.write("menutest: done")
         }
         Log.write("menutest: opening menu")
         statusItem.button?.performClick(nil)
-    }
-
-    /// Runs `body` after a delay, also while the menu is open (menu tracking blocks the default mode).
-    private func schedule(after seconds: TimeInterval, _ body: @escaping @MainActor (StatusController) -> Void) {
-        let timer = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated {
-                if let self { body(self) }
-            }
-        }
-        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func write(_ view: NSView, to path: String) {

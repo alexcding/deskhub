@@ -2,7 +2,12 @@ import Foundation
 
 /// User settings, stored in UserDefaults. Devices are remembered by UID so they survive replugging.
 final class Settings {
-    private let defaults = UserDefaults.standard
+    private let defaults: UserDefaults
+
+    /// `defaults` is the store to use; tests pass a throwaway suite.
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+    }
 
     var enabled: Bool {
         get { defaults.object(forKey: "enabled") as? Bool ?? true }
@@ -47,22 +52,40 @@ final class Settings {
         set { defaults.set(newValue, forKey: "loginItemConfigured") }
     }
 
-    /// The input last chosen for each DDC monitor, keyed by display name (VCP 0x60 value).
+    /// The input last chosen for each DDC monitor (VCP 0x60 value), keyed per display.
     var displayInputs: [String: Int] {
         get { defaults.dictionary(forKey: "displayInputs") as? [String: Int] ?? [:] }
         set { defaults.set(newValue, forKey: "displayInputs") }
     }
 
-    /// Names the user gave to monitor inputs: display name -> VCP value (as text) -> name.
+    /// Names the user gave to monitor inputs: display key -> VCP value (as text) -> name.
     var displayInputNames: [String: [String: String]] {
         get { defaults.dictionary(forKey: "displayInputNames") as? [String: [String: String]] ?? [:] }
         set { defaults.set(newValue, forKey: "displayInputNames") }
     }
 
-    /// Monitor inputs the user chose not to show: display name -> VCP values.
+    /// Monitor inputs the user chose not to show: display key -> VCP values.
     var displayHiddenInputs: [String: [Int]] {
         get { defaults.dictionary(forKey: "displayHiddenInputs") as? [String: [Int]] ?? [:] }
         set { defaults.set(newValue, forKey: "displayHiddenInputs") }
+    }
+
+    /// Moves a display's saved input preferences from an old key (the model name, shared by
+    /// identical monitors) to a new per-display key, once.
+    func migrateDisplayPreferences(from oldKey: String, to newKey: String) {
+        guard oldKey != newKey else { return }
+        if displayInputs[newKey] == nil, let value = displayInputs[oldKey] {
+            displayInputs[newKey] = value
+            displayInputs[oldKey] = nil
+        }
+        if displayInputNames[newKey] == nil, let value = displayInputNames[oldKey] {
+            displayInputNames[newKey] = value
+            displayInputNames[oldKey] = nil
+        }
+        if displayHiddenInputs[newKey] == nil, let value = displayHiddenInputs[oldKey] {
+            displayHiddenInputs[newKey] = value
+            displayHiddenInputs[oldKey] = nil
+        }
     }
 
     /// The panel tab that was open last (a `PanelTab` raw value).
@@ -75,6 +98,26 @@ final class Settings {
     var savedPCs: [SavedPC] {
         get { defaults.data(forKey: "savedPCs").map(SavedPC.decodeList) ?? [] }
         set { defaults.set(SavedPC.encodeList(newValue), forKey: "savedPCs") }
+    }
+
+    /// Copies the lamp and Hue settings (including the Hue bridge pairing) from iScreen Menu
+    /// once, so its configuration carries over. Keys DeskHub already has are left alone.
+    func importIScreenMenuSettingsIfNeeded() {
+        guard !defaults.bool(forKey: "iScreenMenuImported") else { return }
+        defaults.set(true, forKey: "iScreenMenuImported")
+        guard let source = UserDefaults(suiteName: "local.qiu.iScreenBarStudioSync") else { return }
+        let keys = [
+            "brightnessFollowEnabled", "powerSyncEnabled", "autoTemperatureMode",
+            "ambientCloseThreshold", "ambientOpenThreshold", "ambientThresholdSource", "ambientRulesEnabled",
+            "presenceDelaySeconds", "presenceSensitivity", "savedCustomMode", "appModes",
+            "hueUsername", "hueBridgeHost", "hueBridgeID", "hueLightIDs",
+            "hueSyncEnabled", "hueSyncColor", "hueSyncBrightness", "hueBrightnessScale",
+        ]
+        for key in keys where defaults.object(forKey: key) == nil {
+            if let value = source.object(forKey: key) {
+                defaults.set(value, forKey: key)
+            }
+        }
     }
 
     /// Copies the PC list from the WakeMenu app once, if this app has none of its own yet.

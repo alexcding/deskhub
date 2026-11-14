@@ -6,8 +6,8 @@ of their respective owners.
 
 ## iScreenBar-StudioDisplay-Sync
 
-`Sources/DeskHub/LightBar.swift` adapts the BenQ iScreenBar USB HID report formats and
-control flow from [iScreenBar-StudioDisplay-Sync](https://github.com/rogerbush007-a11y/iScreenBar-StudioDisplay-Sync).
+The light bar code (`Sources/DeskHub/Services/LightBar/`, the light bar view models) and the
+Philips Hue sync (`Sources/DeskHub/Services/HueSync.swift`) are adapted from [iScreenBar-StudioDisplay-Sync](https://github.com/rogerbush007-a11y/iScreenBar-StudioDisplay-Sync).
 
 ```
 MIT License
@@ -35,5 +35,5 @@ SOFTWARE.
 
 ## WakeMenu
 
-`Sources/DeskHub/PCControl.swift` reuses the Wake-on-LAN, ARP and network code from
+`Sources/DeskHub/Services/PCControl.swift` reuses the Wake-on-LAN, ARP and network code from
 [WakeMenu](https://github.com/alexcding/wake-menu-mac), MIT License, Copyright (c) 2026 alexcding.
