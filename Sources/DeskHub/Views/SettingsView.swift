@@ -13,8 +13,9 @@ struct SettingsView: View {
             Divider()
             SettingsSectionContent(model: model)
         }
-        .frame(width: 560)
-        .frame(minHeight: 440, idealHeight: 500)
+        // Resizable: starts at the ideal size, never smaller than the minimum.
+        .frame(minWidth: 520, idealWidth: 560, maxWidth: .infinity,
+               minHeight: 440, idealHeight: 760, maxHeight: .infinity)
     }
 }
 

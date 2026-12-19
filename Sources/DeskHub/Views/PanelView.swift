@@ -17,7 +17,7 @@ struct PanelView: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
-                HeaderView(redirect: model.redirect)
+                HeaderView(model: model, redirect: model.redirect)
                 TabBar(model: model, select: select)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
@@ -62,9 +62,6 @@ private struct PanelFooter: View {
         VStack(alignment: .leading, spacing: 0) {
             Divider()
                 .padding(.bottom, 5)
-            FooterRow(title: "Settings…", shortcut: "⌘,") {
-                model.showSettings(model.settingsSection)
-            }
             FooterRow(title: "Start at Login", isChecked: model.startAtLogin) {
                 model.startAtLogin.toggle()
             }
@@ -149,12 +146,24 @@ private enum Palette {
     static let online = Color.green
 }
 
-/// A Liquid Glass card on the window's glass; no border.
+/// A Liquid Glass card on the window's glass; no border. Inside a joined group the group is
+/// the card, so its rows draw none of their own.
 private struct TileBackground: ViewModifier {
+    @Environment(\.inJoinedGroup) private var inJoinedGroup
+
     func body(content: Content) -> some View {
-        content
-            .glassEffect(.regular, in: .rect(cornerRadius: 12, style: .continuous))
+        if inJoinedGroup {
+            content
+        } else {
+            content
+                .glassEffect(.regular, in: .rect(cornerRadius: 12, style: .continuous))
+        }
     }
+}
+
+private extension EnvironmentValues {
+    /// True inside a `GroupSection` whose rows share one card.
+    @Entry var inJoinedGroup = false
 }
 
 private extension View {
@@ -207,9 +216,11 @@ private struct IconSquare: View {
     }
 }
 
-/// Small uppercase header over a group of tiles.
+/// Small uppercase header over a group of tiles. Joined: the rows share one card, with a
+/// divider between each, instead of a tile each.
 private struct GroupSection<Content: View>: View {
     let title: String
+    var joined = false
     @ViewBuilder let content: Content
 
     var body: some View {
@@ -220,7 +231,22 @@ private struct GroupSection<Content: View>: View {
                 .foregroundStyle(Palette.secondaryText)
                 .padding(.horizontal, 4)
                 .accessibilityAddTraits(.isHeader)
-            content
+            if joined {
+                VStack(spacing: 0) {
+                    Group(subviews: content) { rows in
+                        ForEach(rows.indices, id: \.self) { index in
+                            if index > 0 {
+                                Divider().padding(.leading, 12)
+                            }
+                            rows[index]
+                        }
+                    }
+                }
+                .environment(\.inJoinedGroup, true)
+                .tile()
+            } else {
+                content
+            }
         }
     }
 }
@@ -388,18 +414,27 @@ private func decibelText(_ value: Double) -> String {
 // MARK: - Header and tabs
 
 private struct HeaderView: View {
+    let model: AppViewModel
     let redirect: RedirectViewModel
 
     var body: some View {
         @Bindable var redirect = redirect
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Image(systemName: "slider.horizontal.3")
-                    .font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(Color.primary)
-                    .frame(width: 34, height: 34)
-                    .background(Palette.iconSquare, in: .rect(cornerRadius: 10, style: .continuous))
-                    .accessibilityHidden(true)
+                // Opens Settings (also ⌘,).
+                Button {
+                    model.showSettings(model.settingsSection)
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 17, weight: .medium))
+                        .foregroundStyle(Color.primary)
+                        .frame(width: 34, height: 34)
+                        .background(Palette.iconSquare, in: .rect(cornerRadius: 10, style: .continuous))
+                        .contentShape(.rect(cornerRadius: 10))
+                }
+                .buttonStyle(PressableStyle())
+                .help("Settings… (⌘,)")
+                .accessibilityLabel("Settings")
                 VStack(alignment: .leading, spacing: 3) {
                     Text("DeskHub")
                         .font(.system(size: 16, weight: .semibold))
@@ -627,7 +662,7 @@ private struct AudioGroup: View {
 
     var body: some View {
         if let output = sound.defaultOutput, output.hasVolume {
-            GroupSection(title: "Audio") {
+            GroupSection(title: "Audio", joined: true) {
                 VolumeTile(row: output)
             }
         }
@@ -677,7 +712,7 @@ private struct ScreenGroup: View {
 
     var body: some View {
         if hasContent {
-            GroupSection(title: "Screen") {
+            GroupSection(title: "Screen", joined: true) {
                 ForEach(displays) { row in
                     ScreenBrightnessTile(row: row)
                 }
@@ -708,7 +743,7 @@ private struct LightGroup: View {
 
     var body: some View {
         if lightBar.isConnected {
-            GroupSection(title: "Light") {
+            GroupSection(title: "Light", joined: true) {
                 LampTile(lightBar: lightBar)
                 LampBrightnessTile(lightBar: lightBar)
                 LampColourTile(lightBar: lightBar)
@@ -764,7 +799,7 @@ private struct PCGroup: View {
 
     var body: some View {
         if !pcs.rows.isEmpty {
-            GroupSection(title: "PC") {
+            GroupSection(title: "PC", joined: true) {
                 ForEach(pcs.rows) { row in
                     PCWakeTile(row: row, pcs: pcs)
                 }

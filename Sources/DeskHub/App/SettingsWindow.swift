@@ -29,7 +29,9 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
     private func makeWindow() -> NSWindow {
         let window = NSWindow(contentViewController: NSHostingController(rootView: SettingsView(model: model)))
         window.title = "DeskHub Settings"
-        window.styleMask = [.titled, .closable, .miniaturizable]
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
+        // Opens at the size and place it was last left.
+        window.setFrameAutosaveName("DeskHubSettings")
         window.isReleasedWhenClosed = false
         window.delegate = self
         return window
