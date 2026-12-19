@@ -8,6 +8,8 @@ protocol RedirectControlling: AnyObject {
     var permission: Redirector.Permission { get }
     /// Brings the audio path in line with the current settings and connected devices.
     func reconcile(forceRestart: Bool)
+    /// Stops the audio path; `reconcile` starts it again.
+    func stop()
     /// Sample rates both selected devices support.
     func availableSampleRates() -> [Double]
     /// The input device's current sample rate, if it is connected.

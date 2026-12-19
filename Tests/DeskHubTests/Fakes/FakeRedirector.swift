@@ -13,8 +13,10 @@ final class FakeRedirector: RedirectControlling {
 
     private(set) var reconcileCalls: [Bool] = []
     private(set) var setSampleRateCalls: [Double] = []
+    private(set) var stopCount = 0
 
     func reconcile(forceRestart: Bool) { reconcileCalls.append(forceRestart) }
+    func stop() { stopCount += 1 }
     func availableSampleRates() -> [Double] { sampleRates }
     func currentSampleRate() -> Double? { currentRate }
     func setSampleRate(_ rate: Double) { setSampleRateCalls.append(rate) }

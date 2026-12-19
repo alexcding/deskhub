@@ -11,6 +11,25 @@ struct AudioDevice: Equatable {
     let isVirtual: Bool
 }
 
+/// A device's sample size, as Audio MIDI Setup shows it: "24-bit", "32-bit float".
+struct AudioBitDepth: Hashable, Comparable {
+    let bits: Int
+    let isFloat: Bool
+
+    var name: String { isFloat ? "\(bits)-bit float" : "\(bits)-bit" }
+
+    /// Integer before float at the same size.
+    static func < (lhs: AudioBitDepth, rhs: AudioBitDepth) -> Bool {
+        (lhs.bits, lhs.isFloat ? 1 : 0) < (rhs.bits, rhs.isFloat ? 1 : 0)
+    }
+}
+
+extension AudioBitDepth {
+    init(_ format: AudioStreamBasicDescription) {
+        self.init(bits: Int(format.mBitsPerChannel), isFloat: format.mFormatFlags & kAudioFormatFlagIsFloat != 0)
+    }
+}
+
 /// Thin wrappers over the CoreAudio hardware API.
 enum AudioSystem {
     /// UID prefix of the private aggregate devices this app creates; they are hidden from device lists.
@@ -170,19 +189,98 @@ enum AudioSystem {
         return rates.sorted()
     }
 
+    /// Asks the device for a new nominal sample rate without waiting for it to switch.
+    @discardableResult
+    static func requestSampleRate(_ id: AudioDeviceID, _ rate: Double) -> Bool {
+        var addr = address(kAudioDevicePropertyNominalSampleRate)
+        var value = rate
+        return AudioObjectSetPropertyData(id, &addr, 0, nil, UInt32(MemoryLayout<Double>.size), &value) == noErr
+    }
+
     /// Sets the nominal sample rate and waits (up to 2 s) for the device to report it.
     @discardableResult
     static func setSampleRate(_ id: AudioDeviceID, _ rate: Double) -> Bool {
         guard sampleRate(id) != rate else { return true }
-        var addr = address(kAudioDevicePropertyNominalSampleRate)
-        var value = rate
-        let status = AudioObjectSetPropertyData(id, &addr, 0, nil, UInt32(MemoryLayout<Double>.size), &value)
-        guard status == noErr else { return false }
+        guard requestSampleRate(id, rate) else { return false }
         let deadline = Date().addingTimeInterval(2)
         while Date() < deadline, sampleRate(id) != rate {
             usleep(50_000)
         }
         return sampleRate(id) == rate
+    }
+
+    // MARK: Bit depth
+
+    /// The device's streams on one side; most devices have one.
+    private static func streams(_ id: AudioDeviceID, input: Bool) -> [AudioStreamID] {
+        var addr = address(kAudioDevicePropertyStreams, scope(input: input))
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var ids = [AudioStreamID](repeating: 0, count: Int(size) / MemoryLayout<AudioStreamID>.size)
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, &ids) == noErr else { return [] }
+        return ids
+    }
+
+    /// The format the hardware runs at (not the float format apps are given).
+    private static func physicalFormat(_ stream: AudioStreamID) -> AudioStreamBasicDescription? {
+        var addr = address(kAudioStreamPropertyPhysicalFormat)
+        var format = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        guard AudioObjectGetPropertyData(stream, &addr, 0, nil, &size, &format) == noErr,
+              format.mFormatID == kAudioFormatLinearPCM else { return nil }
+        return format
+    }
+
+    /// The PCM formats a stream offers with its current channel count at its current sample rate.
+    private static func formatsAtCurrentRate(_ stream: AudioStreamID) -> [AudioStreamBasicDescription] {
+        guard let current = physicalFormat(stream) else { return [] }
+        var addr = address(kAudioStreamPropertyAvailablePhysicalFormats)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(stream, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var ranges = [AudioStreamRangedDescription](
+            repeating: AudioStreamRangedDescription(),
+            count: Int(size) / MemoryLayout<AudioStreamRangedDescription>.size)
+        guard AudioObjectGetPropertyData(stream, &addr, 0, nil, &size, &ranges) == noErr else { return [] }
+        let rate = current.mSampleRate
+        return ranges.filter { range in
+            range.mFormat.mFormatID == kAudioFormatLinearPCM
+                && range.mFormat.mChannelsPerFrame == current.mChannelsPerFrame
+                && rate >= range.mSampleRateRange.mMinimum - 0.5
+                && rate <= range.mSampleRateRange.mMaximum + 0.5
+        }.map { range in
+            var format = range.mFormat
+            format.mSampleRate = rate
+            return format
+        }
+    }
+
+    /// The bit depth of the device's first stream on one side, or nil if it isn't PCM.
+    static func bitDepth(_ id: AudioDeviceID, input: Bool) -> AudioBitDepth? {
+        streams(id, input: input).first.flatMap(physicalFormat).map(AudioBitDepth.init)
+    }
+
+    /// The bit depths the device's first stream offers at its current sample rate.
+    static func availableBitDepths(_ id: AudioDeviceID, input: Bool) -> [AudioBitDepth] {
+        guard let stream = streams(id, input: input).first else { return [] }
+        return Set(formatsAtCurrentRate(stream).map(AudioBitDepth.init)).sorted()
+    }
+
+    /// Switches every stream on that side that offers the bit depth, keeping its sample rate
+    /// and channel count. Returns whether any stream took it.
+    @discardableResult
+    static func setBitDepth(_ id: AudioDeviceID, input: Bool, to depth: AudioBitDepth) -> Bool {
+        var changed = false
+        for stream in streams(id, input: input) {
+            // Packed formats first: a 24-bit sample in 3 bytes rather than in a 4-byte container.
+            let matches = formatsAtCurrentRate(stream).filter { AudioBitDepth($0) == depth }
+            guard var format = matches.first(where: { $0.mFormatFlags & kAudioFormatFlagIsPacked != 0 })
+                ?? matches.first else { continue }
+            var addr = address(kAudioStreamPropertyPhysicalFormat)
+            let status = AudioObjectSetPropertyData(
+                stream, &addr, 0, nil, UInt32(MemoryLayout<AudioStreamBasicDescription>.size), &format)
+            changed = changed || status == noErr
+        }
+        return changed
     }
 
     // MARK: Aggregate device

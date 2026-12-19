@@ -14,7 +14,7 @@ struct SettingsView: View {
             SettingsSectionContent(model: model)
         }
         // Resizable: starts at the ideal size, never smaller than the minimum.
-        .frame(minWidth: 600, idealWidth: 620, maxWidth: .infinity,
+        .frame(minWidth: 680, idealWidth: 700, maxWidth: .infinity,
                minHeight: 440, idealHeight: 760, maxHeight: .infinity)
     }
 }
@@ -43,6 +43,8 @@ private struct SettingsSectionContent: View {
         switch model.settingsSection {
         case .general:
             GeneralSettings(model: model)
+        case .sound:
+            SoundSettings(sound: model.sound, redirect: model.redirect)
         case .redirect:
             RedirectSettings(redirect: model.redirect)
         case .displays:
@@ -86,6 +88,161 @@ private struct GeneralSettings: View {
     }
 }
 
+// MARK: - Sound
+
+private struct SoundSettings: View {
+    let sound: SoundViewModel
+    let redirect: RedirectViewModel
+
+    var body: some View {
+        Form {
+            DeviceFormatSection(title: "Output", row: sound.outputs.first(where: \.isDefault), redirect: redirect)
+            DeviceFormatSection(title: "Input", row: sound.inputs.first(where: \.isDefault), redirect: redirect,
+                                footer: "For the Mac's current output and input, chosen on the panel's Sound tab. "
+                                    + "A Bluetooth headset offers less while its microphone is in use.")
+            Section {
+                OutputChoicePicker(sound: sound, title: "When it connects, switch to", none: "Off",
+                                   chosen: sound.autoSwitchOutput, choose: sound.setAutoSwitchOutput)
+                OutputChoicePicker(sound: sound, title: "When it disconnects, go back to", none: "Let macOS choose",
+                                   chosen: sound.fallbackOutput, choose: sound.setFallbackOutput)
+                    .disabled(sound.autoSwitchOutput == nil)
+            } header: {
+                Text("Auto Switch")
+            } footer: {
+                FootnoteText(text: "Makes an output, such as Bluetooth earbuds, the Mac's output as soon as it connects, "
+                    + "and goes back to another when it disconnects.")
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+/// The sample rate and bit depth of the current device on one side. While redirect runs
+/// through the device, the rates offered are the ones both its devices share, a new rate is
+/// set on both, and any change restarts the redirect.
+private struct DeviceFormatSection: View {
+    let title: String
+    let row: AudioDeviceRowViewModel?
+    let redirect: RedirectViewModel
+    var footer: String?
+
+    var body: some View {
+        Section {
+            if let row {
+                LabeledContent("Device", value: row.name)
+                DeviceFormatPickers(row: row, redirect: redirect)
+                if redirect.isRunning(through: row.id) {
+                    Text("The redirect uses this device: changing its format restarts the redirect.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            } else {
+                Text("No device").foregroundStyle(.secondary)
+            }
+        } header: {
+            Text(title)
+        } footer: {
+            if let footer {
+                FootnoteText(text: footer)
+            }
+        }
+    }
+}
+
+private struct DeviceFormatPickers: View {
+    let row: AudioDeviceRowViewModel
+    let redirect: RedirectViewModel
+
+    private var throughRedirect: Bool { redirect.isRunning(through: row.id) }
+
+    private var rates: [Double] {
+        throughRedirect && !redirect.sampleRates.isEmpty ? redirect.sampleRates : row.sampleRates
+    }
+
+    /// Always the device's own rate. Through the redirect, a new rate goes to both its devices
+    /// (the redirect sets them and restarts), unless its input is at that rate already.
+    private var rate: Binding<Double> {
+        Binding {
+            row.sampleRate
+        } set: { rate in
+            if !throughRedirect {
+                row.sampleRate = rate
+            } else if rate != redirect.sampleRate {
+                redirect.sampleRate = rate
+            } else {
+                redirect.restarting { row.sampleRate = rate }
+            }
+        }
+    }
+
+    private var depth: Binding<AudioBitDepth?> {
+        Binding {
+            row.bitDepth
+        } set: { depth in
+            if throughRedirect {
+                redirect.restarting { row.bitDepth = depth }
+            } else {
+                row.bitDepth = depth
+            }
+        }
+    }
+
+    var body: some View {
+        Picker("Sample rate", selection: rate) {
+            if !rates.contains(rate.wrappedValue) {
+                Text("–").tag(rate.wrappedValue)
+            }
+            // Doubles are not Identifiable; the rates are unique, so the value is a stable id.
+            ForEach(rates, id: \.self) { rate in
+                Text(formatSampleRate(rate)).tag(rate)
+            }
+        }
+        .disabled(rates.count < 2)
+        Picker("Bit depth", selection: depth) {
+            if row.bitDepth.map({ !row.bitDepths.contains($0) }) ?? true {
+                Text(row.bitDepth?.name ?? "–").tag(row.bitDepth)
+            }
+            ForEach(row.bitDepths, id: \.self) { depth in
+                Text(depth.name).tag(Optional(depth))
+            }
+        }
+        .disabled(row.bitDepths.count < 2)
+    }
+}
+
+/// A pop-up of outputs plus a "none" item; a chosen output that is not connected stays listed.
+private struct OutputChoicePicker: View {
+    let sound: SoundViewModel
+    let title: String
+    let none: String
+    let chosen: RememberedDevice?
+    let choose: (AudioDeviceRowViewModel?) -> Void
+
+    private var selection: Binding<String> {
+        Binding {
+            chosen?.uid ?? ""
+        } set: { uid in
+            if uid.isEmpty {
+                choose(nil)
+            } else if let row = sound.outputs.first(where: { $0.id == uid }) {
+                choose(row)
+            }
+        }
+    }
+
+    var body: some View {
+        Picker(title, selection: selection) {
+            Text(none).tag("")
+            ForEach(sound.outputs) { row in
+                Text(row.name).tag(row.id)
+            }
+            if let chosen, !sound.outputs.contains(where: { $0.id == chosen.uid }) {
+                Text("\(chosen.name) (not connected)").tag(chosen.uid)
+            }
+        }
+    }
+}
+
 // MARK: - Redirect
 
 private struct RedirectSettings: View {
@@ -119,6 +276,19 @@ private struct RedirectSettings: View {
                         }
                     }
                 }
+                LabeledContent("Gain") {
+                    HStack(spacing: 8) {
+                        Slider(value: $redirect.gainDB, in: RedirectViewModel.gainRange)
+                            .labelsHidden()
+                            .accessibilityLabel("Gain")
+                            .accessibilityValue(gainText(redirect.gainDB))
+                        Text(gainText(redirect.gainDB))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .frame(width: 44, alignment: .trailing)
+                    }
+                    .frame(maxWidth: 240)
+                }
                 Picker("Limiter ceiling", selection: $redirect.ceilingDB) {
                     ForEach(RedirectViewModel.ceilingChoices, id: \.self) { ceiling in
                         Text(ceilingText(ceiling)).tag(ceiling)
@@ -128,12 +298,17 @@ private struct RedirectSettings: View {
                 Text("Processing")
             } footer: {
                 FootnoteText(text: redirect.sampleRates.isEmpty
-                    ? "The sample rate can be chosen once both devices are connected. The limiter keeps boosted audio from clipping."
-                    : "Both devices run at the chosen sample rate. The limiter keeps boosted audio from clipping.")
+                    ? "The sample rate can be chosen once both devices are connected. Gain boosts the audio; the limiter keeps it from clipping."
+                    : "Both devices run at the chosen sample rate. Gain boosts the audio; the limiter keeps it from clipping.")
             }
         }
         .formStyle(.grouped)
     }
+}
+
+/// "+12 dB".
+private func gainText(_ value: Double) -> String {
+    "\(Int(value.rounded())) dB"
 }
 
 /// "−12 dB" with a real minus sign.

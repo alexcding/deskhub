@@ -95,6 +95,18 @@ final class RedirectViewModel: AssignsChanges {
         }
     }
 
+    /// Whether the running redirect uses the device: changing its format must restart it.
+    func isRunning(through uid: String) -> Bool {
+        isRunning && (uid == storedInputUID || uid == storedOutputUID)
+    }
+
+    /// Stops the redirect, runs `change` (a device format change), then starts it again.
+    func restarting(around change: () -> Void) {
+        redirector.stop()
+        change()
+        redirector.reconcile(forceRestart: false)
+    }
+
     /// One of `sampleRates`, or 0 when unknown.
     var sampleRate: Double {
         get { storedSampleRate }

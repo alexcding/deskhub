@@ -102,6 +102,105 @@ struct SoundViewModelTests {
         #expect(audio.setMutedCalls.map(\.input) == [true])
     }
 
+    @Test func theDefaultDeviceReadsItsFormat() throws {
+        let bit16 = AudioBitDepth(bits: 16, isFloat: false)
+        let bit24 = AudioBitDepth(bits: 24, isFloat: false)
+        audio.sampleRates = [1: 48000, 3: 16000]
+        audio.availableRates = [1: [44100, 48000, 96000], 3: [16000]]
+        audio.bitDepths = ["1/out": bit24]
+        audio.availableDepths = ["1/out": [bit16, bit24]]
+        let model = SoundViewModel(audio: audio)
+        model.refresh()
+        let speakerRow = try #require(model.outputs.first)
+        #expect(speakerRow.sampleRates == [44100, 48000, 96000])
+        #expect(speakerRow.sampleRate == 48000)
+        #expect(speakerRow.bitDepths == [bit16, bit24])
+        #expect(speakerRow.bitDepth == bit24)
+        // The headset's output isn't the default, so its formats aren't read.
+        let headsetOut = try #require(model.outputs.last)
+        #expect(headsetOut.sampleRates.isEmpty)
+    }
+
+    @Test func formatSettersCallTheService() throws {
+        let bit16 = AudioBitDepth(bits: 16, isFloat: false)
+        let bit24 = AudioBitDepth(bits: 24, isFloat: false)
+        audio.sampleRates = [1: 48000]
+        audio.availableRates = [1: [44100, 48000]]
+        audio.bitDepths = ["1/out": bit24]
+        audio.availableDepths = ["1/out": [bit16, bit24]]
+        let model = SoundViewModel(audio: audio)
+        model.refresh()
+        let speakerRow = try #require(model.outputs.first)
+        speakerRow.sampleRate = 48000
+        speakerRow.bitDepth = bit24
+        #expect(audio.setSampleRateCalls.isEmpty)
+        #expect(audio.setBitDepthCalls.isEmpty)
+        speakerRow.sampleRate = 44100
+        speakerRow.bitDepth = bit16
+        #expect(audio.setSampleRateCalls.map(\.id) == [1])
+        #expect(audio.setSampleRateCalls.map(\.rate) == [44100])
+        #expect(audio.setBitDepthCalls.map(\.input) == [false])
+        #expect(audio.setBitDepthCalls.map(\.depth) == [bit16])
+    }
+
+    @Test func aRequestedRateIsHeldUntilTheDeviceReportsItOrTimesOut() {
+        var clock = Date(timeIntervalSince1970: 0)
+        audio.sampleRates = [1: 48000]
+        audio.availableRates = [1: [44100, 48000, 96000]]
+        let row = AudioDeviceRowViewModel(device: speakers, isInput: false, audio: audio, now: { clock })
+        row.refresh(with: speakers, isDefault: true)
+        row.sampleRate = 96000
+
+        // The device hasn't switched yet: keep showing the request.
+        clock += 1
+        row.refresh(with: speakers, isDefault: true)
+        #expect(row.sampleRate == 96000)
+
+        // It switched: the request is done.
+        audio.sampleRates[1] = 96000
+        clock += 1
+        row.refresh(with: speakers, isDefault: true)
+        #expect(row.sampleRate == 96000)
+
+        // A request the device never takes gives way to what it reports after the timeout.
+        row.sampleRate = 44100
+        clock += AudioDeviceRowViewModel.pendingTimeout + 0.1
+        row.refresh(with: speakers, isDefault: true)
+        #expect(row.sampleRate == 96000)
+    }
+
+    @Test func theFormatIsReadEverySoOftenAndClearedWhenNotDefault() {
+        var clock = Date(timeIntervalSince1970: 0)
+        audio.sampleRates = [1: 48000]
+        audio.availableRates = [1: [44100, 48000]]
+        let row = AudioDeviceRowViewModel(device: speakers, isInput: false, audio: audio, now: { clock })
+        row.refresh(with: speakers, isDefault: true)
+        #expect(row.sampleRate == 48000)
+
+        // Changed elsewhere: not picked up until the read interval has passed.
+        audio.sampleRates[1] = 44100
+        clock += 1
+        row.refresh(with: speakers, isDefault: true)
+        #expect(row.sampleRate == 48000)
+        clock += AudioDeviceRowViewModel.formatReadInterval
+        row.refresh(with: speakers, isDefault: true)
+        #expect(row.sampleRate == 44100)
+
+        row.refresh(with: speakers, isDefault: false)
+        #expect(row.sampleRates.isEmpty)
+        #expect(row.sampleRate == 0)
+        // Default again: read at once.
+        row.refresh(with: speakers, isDefault: true)
+        #expect(row.sampleRates == [44100, 48000])
+    }
+
+    @Test func bitDepthsSortIntegerBeforeFloat() {
+        let depths: [AudioBitDepth] = [
+            .init(bits: 32, isFloat: true), .init(bits: 16, isFloat: false), .init(bits: 32, isFloat: false),
+        ]
+        #expect(depths.sorted().map(\.name) == ["16-bit", "32-bit", "32-bit float"])
+    }
+
     @Test func makeDefaultCallsTheServiceAndRefreshes() throws {
         let model = SoundViewModel(audio: audio)
         model.refresh()

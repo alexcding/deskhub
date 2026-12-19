@@ -11,6 +11,14 @@ final class FakeAudioDeviceService: AudioDeviceService {
     /// Keyed by device id and side; a missing entry means "no volume control".
     var volumes: [String: Double] = [:]
     var mutes: [String: Bool] = [:]
+    /// Keyed by device id.
+    var sampleRates: [AudioDeviceID: Double] = [:]
+    var availableRates: [AudioDeviceID: [Double]] = [:]
+    /// Keyed by device id and side.
+    var bitDepths: [String: AudioBitDepth] = [:]
+    var availableDepths: [String: [AudioBitDepth]] = [:]
+    private(set) var setSampleRateCalls: [(id: AudioDeviceID, rate: Double)] = []
+    private(set) var setBitDepthCalls: [(id: AudioDeviceID, input: Bool, depth: AudioBitDepth)] = []
 
     private(set) var setVolumeCalls: [(id: AudioDeviceID, input: Bool, volume: Double)] = []
     private(set) var setMutedCalls: [(id: AudioDeviceID, input: Bool, muted: Bool)] = []
@@ -42,6 +50,24 @@ final class FakeAudioDeviceService: AudioDeviceService {
 
     func setMuted(_ id: AudioDeviceID, input: Bool, to muted: Bool) {
         setMutedCalls.append((id, input, muted))
+    }
+
+    func sampleRate(_ id: AudioDeviceID) -> Double { sampleRates[id] ?? 0 }
+
+    func availableSampleRates(_ id: AudioDeviceID) -> [Double] { availableRates[id] ?? [] }
+
+    func setSampleRate(_ id: AudioDeviceID, to rate: Double) {
+        setSampleRateCalls.append((id, rate))
+    }
+
+    func bitDepth(_ id: AudioDeviceID, input: Bool) -> AudioBitDepth? { bitDepths[Self.key(id, input)] }
+
+    func availableBitDepths(_ id: AudioDeviceID, input: Bool) -> [AudioBitDepth] {
+        availableDepths[Self.key(id, input)] ?? []
+    }
+
+    func setBitDepth(_ id: AudioDeviceID, input: Bool, to depth: AudioBitDepth) {
+        setBitDepthCalls.append((id, input, depth))
     }
 }
 

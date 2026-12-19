@@ -17,6 +17,15 @@ protocol AudioDeviceService {
     /// nil if the device has no mute switch on that side.
     func isMuted(_ id: AudioDeviceID, input: Bool) -> Bool?
     func setMuted(_ id: AudioDeviceID, input: Bool, to muted: Bool)
+    /// The device's nominal sample rate (for both sides), and the rates it offers.
+    func sampleRate(_ id: AudioDeviceID) -> Double
+    func availableSampleRates(_ id: AudioDeviceID) -> [Double]
+    /// Asks for a new rate; the device may take a moment to switch.
+    func setSampleRate(_ id: AudioDeviceID, to rate: Double)
+    /// The bit depth on one side, and the depths offered at the current sample rate.
+    func bitDepth(_ id: AudioDeviceID, input: Bool) -> AudioBitDepth?
+    func availableBitDepths(_ id: AudioDeviceID, input: Bool) -> [AudioBitDepth]
+    func setBitDepth(_ id: AudioDeviceID, input: Bool, to depth: AudioBitDepth)
 }
 
 /// Forwards to `AudioSystem`.
@@ -35,5 +44,19 @@ struct LiveAudioDeviceService: AudioDeviceService {
     func isMuted(_ id: AudioDeviceID, input: Bool) -> Bool? { AudioSystem.isMuted(id, input: input) }
     func setMuted(_ id: AudioDeviceID, input: Bool, to muted: Bool) {
         AudioSystem.setMuted(id, input: input, to: muted)
+    }
+    func sampleRate(_ id: AudioDeviceID) -> Double { AudioSystem.sampleRate(id) }
+    func availableSampleRates(_ id: AudioDeviceID) -> [Double] { AudioSystem.availableSampleRates(id) }
+    func setSampleRate(_ id: AudioDeviceID, to rate: Double) {
+        let ok = AudioSystem.requestSampleRate(id, rate)
+        Log.write("device \(id) sample rate \(formatSampleRate(rate)): \(ok ? "ok" : "FAILED")")
+    }
+    func bitDepth(_ id: AudioDeviceID, input: Bool) -> AudioBitDepth? { AudioSystem.bitDepth(id, input: input) }
+    func availableBitDepths(_ id: AudioDeviceID, input: Bool) -> [AudioBitDepth] {
+        AudioSystem.availableBitDepths(id, input: input)
+    }
+    func setBitDepth(_ id: AudioDeviceID, input: Bool, to depth: AudioBitDepth) {
+        let ok = AudioSystem.setBitDepth(id, input: input, to: depth)
+        Log.write("device \(id) \(input ? "input" : "output") bit depth \(depth.name): \(ok ? "ok" : "FAILED")")
     }
 }

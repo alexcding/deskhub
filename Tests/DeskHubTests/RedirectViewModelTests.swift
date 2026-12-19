@@ -112,6 +112,25 @@ final class RedirectViewModelTests {
         #expect(model.gainDB == 20)
     }
 
+    @Test func runningThroughADeviceAndRestartingAroundAChange() {
+        store.settings.inputUID = "usb-mic"
+        store.settings.outputUID = "speakers"
+        let model = makeModel()
+        model.refresh()
+        #expect(!model.isRunning(through: "speakers"))
+        redirector.isRunning = true
+        model.refresh()
+        #expect(model.isRunning(through: "usb-mic"))
+        #expect(model.isRunning(through: "speakers"))
+        #expect(!model.isRunning(through: "headset"))
+
+        var changed = false
+        model.restarting { changed = true }
+        #expect(changed)
+        #expect(redirector.stopCount == 1)
+        #expect(redirector.reconcileCalls.last == false)
+    }
+
     @Test func sampleRateSetterCallsThroughOnlyForANewNonZeroValue() {
         redirector.currentRate = 44_100
         let model = makeModel()
