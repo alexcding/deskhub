@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// The transparent, borderless window that drops down from the menu bar icon. It only hosts
-/// MenuPanel, which draws everything visible (the glass, its shadow and the panel), so a size
+/// MenuPanel, which draws everything visible (the material, its shadow and the panel), so a size
 /// change is animated by SwiftUI in one pass rather than by resizing the window.
 final class PanelWindow: NSPanel {
     /// Escape, or ⌘W.
@@ -17,7 +17,7 @@ final class PanelWindow: NSPanel {
         level = .popUpMenu
         backgroundColor = .clear
         isOpaque = false
-        // MenuPanel draws the shadow, so it follows the glass as it animates.
+        // MenuPanel draws the shadow, so it follows the panel as it animates.
         hasShadow = false
         hidesOnDeactivate = false
         isReleasedWhenClosed = false
@@ -48,7 +48,7 @@ final class PanelWindow: NSPanel {
     }
 }
 
-/// Everything the window shows: the panel on a Liquid Glass card with a shadow, hanging from the
+/// Everything the window shows: the panel on a material card with a shadow, hanging from the
 /// top of the window. The window is kept at least as tall as the card; the rest of it is
 /// transparent. A new `openID` (one per opening) starts the card afresh: no hover left over
 /// from last time, no stale height.
@@ -77,7 +77,7 @@ struct MenuPanel: View {
 }
 
 /// The card. Its height is state of this view, not the window's: after a tab switch it springs
-/// to the new tab's height, and the glass, the clip and the shadow follow in the same frame. The
+/// to the new tab's height, and the material, the clip and the shadow follow in the same frame. The
 /// content itself switches at once, pinned to the top.
 private struct PanelCard: View {
     let model: AppViewModel
@@ -107,9 +107,10 @@ private struct PanelCard: View {
             .frame(minHeight: 0, maxHeight: .infinity, alignment: .top)
             .frame(height: cardHeight, alignment: .top)
             .clipShape(shape)
-            .glassEffect(.regular, in: shape)
+            // A material, not glass: the flat look. Groups sit on it as light white (or dark) cards.
+            .background(.regularMaterial, in: shape)
             .background {
-                // The shadow is cut out under the card, so it never shows through the glass.
+                // The shadow is cut out under the card, so it never shows through the material.
                 shape
                     .fill(Color.black.opacity(0.2))
                     .blur(radius: 14)

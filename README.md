@@ -5,7 +5,7 @@ another, set the volume of every speaker and microphone, dim and switch your mon
 control a BenQ iScreenBar, and wake PCs on your network.
 
 No Dock icon, no dependencies: one native Swift app that starts at login. Click the menu bar
-icon for a Liquid Glass panel under it; click elsewhere or press Esc to close it. Requires
+icon for a panel under it; click elsewhere or press Esc to close it. Requires
 macOS 26 or later.
 
 ## What it does
@@ -93,7 +93,7 @@ swift test             # unit tests
 
 Source layout under `Sources/DeskHub`:
 
-- `App/`: the AppKit shell (status item, glass panel window, brightness keys, Settings window).
+- `App/`: the AppKit shell (status item, panel window, brightness keys, Settings window).
 - `Services/`: system access behind protocols (audio devices, the redirect engine, displays and
   DDC, the light bar, Hue, the PC network), each with a live implementation.
 - `ViewModels/`: one `@Observable` view model per feature. They take the service protocols, do no

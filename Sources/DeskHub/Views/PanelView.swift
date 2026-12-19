@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-// The DeskHub panel, shown in the glass window under the menu bar icon (PanelWindow). Header and
-// tab bar on every tab; the content of the selected tab below. Grouped layout drawn as glass
-// tiles, with small uppercase group headers, neutral colours and the Mac's accent colour.
+// The DeskHub panel, shown in the window under the menu bar icon (PanelWindow). Header and
+// tab bar on every tab; the content of the selected tab below. Grouped layout drawn as flat
+// cards on a material, with small uppercase group headers, neutral colours and the Mac's accent colour.
 // Each section and row is its own view so a change (a meter tick, a slider drag) redraws only
 // the view that reads it.
 
@@ -116,7 +116,7 @@ private struct FooterRow: View {
 
 // MARK: - Style
 
-/// Neutral colours layered on the window's glass, plus the Mac's accent colour
+/// Neutral colours layered on the panel's material, plus the Mac's accent colour
 /// for things that are on: a soft accent tint behind active icons, and accent switches, checks
 /// and slider fills. Everything that is off stays neutral. Other hues are functional status
 /// (running / online / offline) and the colour-temperature hints.
@@ -146,8 +146,9 @@ private enum Palette {
     static let online = Color.green
 }
 
-/// A Liquid Glass card on the window's glass; no border. Inside a joined group the group is
-/// the card, so its rows draw none of their own.
+/// A group's card: a flat light white (or dark) layer on the panel's material; no border. Controls
+/// are flat too. Inside a joined group the group is the card, so its
+/// rows draw none of their own.
 private struct TileBackground: ViewModifier {
     @Environment(\.inJoinedGroup) private var inJoinedGroup
 
@@ -155,9 +156,20 @@ private struct TileBackground: ViewModifier {
         if inJoinedGroup {
             content
         } else {
-            content
-                .glassEffect(.regular, in: .rect(cornerRadius: 12, style: .continuous))
+            content.background { GroupBackground(cornerRadius: 12) }
         }
+    }
+}
+
+/// The background of groups and the selected tab: a flat light white layer on the panel's
+/// material (a dark one in dark mode).
+private struct GroupBackground: View {
+    let cornerRadius: CGFloat
+    @Environment(\.colorScheme) private var colorScheme
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            .fill(colorScheme == .dark ? Color.black.opacity(0.2) : Color.white.opacity(0.6))
     }
 }
 
@@ -192,8 +204,7 @@ private struct PillButtonStyle: ButtonStyle {
             .padding(.horizontal, 14)
             .frame(minHeight: 36)
             .foregroundStyle(Color.primary)
-            .glassEffect(prominent ? .regular.tint(Palette.pillProminent).interactive() : .regular.interactive(),
-                         in: .capsule)
+            .background(prominent ? Palette.pillProminent : Palette.pill, in: .capsule)
             .contentShape(.capsule)
             .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
     }
@@ -477,13 +488,15 @@ private struct HeaderView: View {
     }
 }
 
-/// The tabs on a glass bar; a glass lens behind the selected tab slides sideways to the new one.
+/// The tabs as a flat segmented control: a faint grey track, the selected tab a pill in the
+/// section cards' colour, which slides sideways to the new one.
 private struct TabBar: View {
     let model: AppViewModel
     let select: (PanelTab) -> Void
-    /// The tab the lens sits under; follows model.tab with its own sideways animation.
+    /// The tab the pill sits under; follows model.tab with its own sideways animation.
     @State private var lensTab: PanelTab?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
 
     private static let spacing: CGFloat = 2
 
@@ -493,22 +506,21 @@ private struct TabBar: View {
                 TabButton(tab: tab, isSelected: model.tab == tab) { select(tab) }
             }
         }
-        // The lens moves by its x offset only, so it never travels up or down.
+        // The pill moves by its x offset only, so it never travels up or down.
         .background(alignment: .leading) {
             GeometryReader { proxy in
                 let tabs = PanelTab.allCases
                 let count = CGFloat(tabs.count)
                 let width = (proxy.size.width - Self.spacing * (count - 1)) / count
                 let index = CGFloat(tabs.firstIndex(of: lensTab ?? model.tab) ?? 0)
-                RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(Palette.selectedTab)
-                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 8, style: .continuous))
+                GroupBackground(cornerRadius: 8)
                     .frame(width: width, height: proxy.size.height)
                     .offset(x: index * (width + Self.spacing))
             }
         }
         .padding(2)
-        .glassEffect(.regular, in: .rect(cornerRadius: 10, style: .continuous))
+        .background(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06),
+                    in: .rect(cornerRadius: 10, style: .continuous))
         .padding(.horizontal, 14)
         .onChange(of: model.tab) { _, tab in
             withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82)) {
