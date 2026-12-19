@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 import Observation
 
@@ -33,6 +34,34 @@ final class DisplaysViewModel {
             displays = rows
         }
         displays.forEach { $0.refresh() }
+    }
+
+    /// Whether a brightness key on display `id` is DeskHub's to handle: its brightness can be
+    /// set now. Cheap, for the key path; a display not seen yet is probed for next time.
+    func canStepBrightness(ofDisplay id: CGDirectDisplayID) -> Bool {
+        guard let row = displays.first(where: { $0.displayNumber == id }) else {
+            DispatchQueue.main.async { [weak self] in self?.refresh() }
+            return false
+        }
+        return row.control == .brightness || row.control == .brightnessAndInputs
+    }
+
+    /// One press of a brightness key on display `id`: moves its brightness one step of
+    /// 1/`steps` up or down, snapped to that grid as macOS does (16 steps, or 64 for fine steps).
+    /// Returns the new brightness, or nil if that display's brightness can't be set (yet).
+    func stepBrightness(ofDisplay id: CGDirectDisplayID, up: Bool, steps: Int) -> Double? {
+        if !displays.contains(where: { $0.displayNumber == id }) {
+            refresh()
+        }
+        guard let row = displays.first(where: { $0.displayNumber == id }) else { return nil }
+        // Picks up a change made elsewhere (Control Center) for Apple displays. A DDC monitor's
+        // level is the one last set here: reading it back on every press would be too slow.
+        row.refresh()
+        guard row.control == .brightness || row.control == .brightnessAndInputs else { return nil }
+        let count = Double(steps)
+        let value = min(max(((row.brightness * count).rounded() + (up ? 1 : -1)) / count, 0), 1)
+        row.brightness = value
+        return value
     }
 
     /// Forget display rows so they are probed again (displays were added or removed).

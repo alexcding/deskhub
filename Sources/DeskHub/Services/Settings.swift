@@ -88,6 +88,41 @@ final class Settings {
         }
     }
 
+    /// The brightness keys change the display under the pointer instead of only the main one.
+    var brightnessKeysFollowPointer: Bool {
+        get { defaults.object(forKey: "brightnessKeysFollowPointer") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "brightnessKeysFollowPointer") }
+    }
+
+    /// True once macOS has been asked for the Accessibility access the brightness keys need, so
+    /// later launches don't ask again.
+    var brightnessKeysAccessRequested: Bool {
+        get { defaults.bool(forKey: "brightnessKeysAccessRequested") }
+        set { defaults.set(newValue, forKey: "brightnessKeysAccessRequested") }
+    }
+
+    /// Output to switch to whenever it connects (for example Bluetooth earbuds); nil for none.
+    var autoSwitchOutputUID: String? {
+        get { defaults.string(forKey: "autoSwitchOutputUID") }
+        set { defaults.set(newValue, forKey: "autoSwitchOutputUID") }
+    }
+
+    var autoSwitchOutputName: String? {
+        get { defaults.string(forKey: "autoSwitchOutputName") }
+        set { defaults.set(newValue, forKey: "autoSwitchOutputName") }
+    }
+
+    /// Output to switch back to when the auto-switch output disconnects; nil leaves it to macOS.
+    var fallbackOutputUID: String? {
+        get { defaults.string(forKey: "fallbackOutputUID") }
+        set { defaults.set(newValue, forKey: "fallbackOutputUID") }
+    }
+
+    var fallbackOutputName: String? {
+        get { defaults.string(forKey: "fallbackOutputName") }
+        set { defaults.set(newValue, forKey: "fallbackOutputName") }
+    }
+
     /// The panel tab that was open last (a `PanelTab` raw value).
     var panelTab: String? {
         get { defaults.string(forKey: "panelTab") }

@@ -87,6 +87,9 @@ final class DisplayRowViewModel: Identifiable {
         }
     }
 
+    /// The display this row controls.
+    var displayNumber: CGDirectDisplayID { displayID }
+
     /// 0...1. Setting it changes the display's brightness.
     var brightness: Double {
         get { storedBrightness }

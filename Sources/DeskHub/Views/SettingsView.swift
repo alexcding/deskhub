@@ -43,7 +43,7 @@ private struct SettingsSectionContent: View {
         case .redirect:
             RedirectSettings(redirect: model.redirect)
         case .displays:
-            DisplaySettings(displays: model.displays.displays)
+            DisplaySettings(model: model, displays: model.displays.displays)
         case .lightBar:
             LightBarSettingsPage(lightBar: model.lightBar, hue: model.hue,
                                  isAutomationBlocked: model.isLampAutomationBlocked)
@@ -124,10 +124,28 @@ private func ceilingText(_ value: Double) -> String {
 // MARK: - Displays
 
 private struct DisplaySettings: View {
+    let model: AppViewModel
     let displays: [DisplayRowViewModel]
 
     var body: some View {
+        @Bindable var model = model
         Form {
+            Section("Brightness Keys") {
+                Toggle("Adjust the display under the pointer", isOn: $model.brightnessKeysFollowPointer)
+                if model.brightnessKeysFollowPointer && !model.brightnessKeysHaveAccess {
+                    LabeledContent {
+                        Button("Open Accessibility Settings…") {
+                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                    } label: {
+                        Text("DeskHub needs Accessibility access to catch the brightness keys.")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                FootnoteText(text: "Hold Option and Shift for smaller steps. Works with the brightness keys of Apple keyboards and of keyboards that send F14 and F15 for brightness.")
+            }
             Section {
                 FootnoteText(text: "Give inputs names such as “Mac” or “Switch”; they appear on the Home tab. Turn off Show for inputs you never use.")
             }

@@ -1,57 +1,145 @@
 import AppKit
 import SwiftUI
 
-// The DeskHub panel: the top item of the menu bar menu. Header and tab bar on every tab; the
-// content of the selected tab below. Grouped layout drawn as translucent neutral tiles on the
-// menu's own material, with small uppercase group headers and a near-monochrome palette.
+// The DeskHub panel, shown in the glass window under the menu bar icon (PanelWindow). Header and
+// tab bar on every tab; the content of the selected tab below. Grouped layout drawn as glass
+// tiles, with small uppercase group headers, neutral colours and the Mac's accent colour.
 // Each section and row is its own view so a change (a meter tick, a slider drag) redraws only
 // the view that reads it.
 
 /// The panel's entry point. Fixed width; height follows the selected tab.
 struct PanelView: View {
     let model: AppViewModel
+    /// The tallest the whole panel may be (what the screen allows); a longer tab scrolls.
+    var maxHeight: CGFloat = 900
+    @State private var headerHeight: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
-            HeaderView(redirect: model.redirect)
-            TabBar(model: model)
-            // Sized to the current tab; the 640 pt cap is only a safety net for very long lists.
+            VStack(spacing: 0) {
+                HeaderView(redirect: model.redirect)
+                TabBar(model: model, select: select)
+            }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
+            // Sized to the current tab, footer included; scrolls only if that won't fit on screen.
             ScrollView {
                 TabContent(model: model)
                     .padding(.horizontal, 14)
                     .padding(.top, 12)
-                    .padding(.bottom, 14)
+                    .padding(.bottom, 6)
             }
             .scrollBounceBehavior(.basedOnSize)
-            .frame(maxHeight: 640)
+            // No soft edge: it tints the bottom of the scroll area, which shows as a band.
+            .scrollEdgeEffectHidden(true, for: .all)
+            .frame(maxHeight: max(maxHeight - headerHeight, 200))
             .fixedSize(horizontal: false, vertical: true)
         }
         .frame(width: PanelMetrics.width)
         .background(Color.clear)
         .controlSize(.large)
     }
+
+    /// Switches tab. The content and the window's height change at once (StatusController);
+    /// only the tab highlight slides.
+    private func select(_ tab: PanelTab) {
+        guard tab != model.tab else { return }
+        var instant = Transaction()
+        instant.disablesAnimations = true
+        withTransaction(instant) {
+            model.tab = tab
+        }
+    }
+}
+
+// MARK: - Footer
+
+/// The end of every tab: Settings, Start at Login and Quit as native-looking menu items below a
+/// separator. Part of each tab's scrolling content, so it moves with the content.
+private struct PanelFooter: View {
+    let model: AppViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Divider()
+                .padding(.bottom, 5)
+            FooterRow(title: "Settings…", shortcut: "⌘,") {
+                model.showSettings(model.settingsSection)
+            }
+            FooterRow(title: "Start at Login", isChecked: model.startAtLogin) {
+                model.startAtLogin.toggle()
+            }
+            .accessibilityValue(model.startAtLogin ? "On" : "Off")
+            .accessibilityAddTraits(.isToggle)
+            FooterRow(title: "Quit DeskHub", shortcut: "⌘Q") {
+                NSApp.terminate(nil)
+            }
+        }
+        // The highlight reaches a little past the tiles, as a menu's does past its text.
+        .padding(.horizontal, -6)
+    }
+}
+
+/// One menu-style row: a check column, the title and a shortcut, with the accent highlight a
+/// menu item shows under the pointer.
+private struct FooterRow: View {
+    let title: String
+    var shortcut: String?
+    var isChecked = false
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .frame(width: 14)
+                    .opacity(isChecked ? 1 : 0)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .font(.system(size: 13))
+                Spacer(minLength: 8)
+                if let shortcut {
+                    Text(shortcut)
+                        .font(.system(size: 13))
+                        .foregroundStyle(isHovered ? Color.white.opacity(0.8) : Palette.secondaryText)
+                        .accessibilityHidden(true)
+                }
+            }
+            .foregroundStyle(isHovered ? Color.white : Color.primary)
+            .padding(.horizontal, 6)
+            .frame(height: 24)
+            .background(isHovered ? Color.accentColor : Color.clear, in: .rect(cornerRadius: 6, style: .continuous))
+            .contentShape(.rect)
+        }
+        .buttonStyle(.plain)
+        .onHover { isHovered = $0 }
+    }
 }
 
 // MARK: - Style
 
-/// Neutral, near-monochrome colours layered on the menu's own translucent material.
-/// Everything is built from label colours so it holds in light and dark; the only hues left
-/// are functional status (running / online / offline) and the colour-temperature hints.
+/// Neutral colours layered on the window's glass, plus the Mac's accent colour
+/// for things that are on: a soft accent tint behind active icons, and accent switches, checks
+/// and slider fills. Everything that is off stays neutral. Other hues are functional status
+/// (running / online / offline) and the colour-temperature hints.
 private enum Palette {
     /// Resting card and tile fill.
     static let tile = Color.primary.opacity(0.06)
     /// Pressed tile overlay (tile + this ≈ 0.10).
     static let pressed = Color.primary.opacity(0.04)
-    /// The strong neutral for "on": active icon squares, checked radios.
-    static let active = Color.primary.opacity(0.85)
-    /// Glyphs drawn on `active` / `fill`: the window background, i.e. white in light, dark in dark.
-    static let inverse = Color(nsColor: .windowBackgroundColor)
+    /// "On": checked radios, switch tracks and slider fills.
+    static let active = Color.accentColor
+    /// Active icon square: a soft accent tint under an accent glyph.
+    static let activeSquare = Color.accentColor.opacity(0.16)
+    /// Glyphs and knobs drawn on `active` / `fill`.
+    static let inverse = Color.white
     static let iconSquare = Color.primary.opacity(0.08)
     static let iconInk = Color.secondary
     /// Slider and meter track; and the filled part.
     static let track = Color.primary.opacity(0.10)
-    static let fill = Color.primary.opacity(0.75)
-    static let switchOn = Color.primary.opacity(0.8)
+    static let fill = Color.accentColor
+    static let switchOn = Color.accentColor
     static let switchOff = Color.primary.opacity(0.15)
     static let selectedTab = Color.primary.opacity(0.12)
     static let pill = Color.primary.opacity(0.10)
@@ -61,11 +149,11 @@ private enum Palette {
     static let online = Color.green
 }
 
-/// A translucent card on the menu material; no border.
+/// A Liquid Glass card on the window's glass; no border.
 private struct TileBackground: ViewModifier {
     func body(content: Content) -> some View {
         content
-            .background(Palette.tile, in: .rect(cornerRadius: 12, style: .continuous))
+            .glassEffect(.regular, in: .rect(cornerRadius: 12, style: .continuous))
     }
 }
 
@@ -95,13 +183,14 @@ private struct PillButtonStyle: ButtonStyle {
             .padding(.horizontal, 14)
             .frame(minHeight: 36)
             .foregroundStyle(Color.primary)
-            .background(prominent ? Palette.pillProminent : Palette.pill, in: .capsule)
+            .glassEffect(prominent ? .regular.tint(Palette.pillProminent).interactive() : .regular.interactive(),
+                         in: .capsule)
             .contentShape(.capsule)
             .opacity(isEnabled ? (configuration.isPressed ? 0.7 : 1) : 0.45)
     }
 }
 
-/// A rounded icon square: strong neutral with an inverse glyph when active, faint otherwise.
+/// A rounded icon square: a soft accent tint with an accent glyph when active, faint otherwise.
 private struct IconSquare: View {
     let symbol: String
     let isActive: Bool
@@ -110,9 +199,9 @@ private struct IconSquare: View {
     var body: some View {
         Image(systemName: symbol)
             .font(.system(size: size * 0.5, weight: .medium))
-            .foregroundStyle(isActive ? Palette.inverse : Palette.iconInk)
+            .foregroundStyle(isActive ? Palette.active : Palette.iconInk)
             .frame(width: size, height: size)
-            .background(isActive ? Palette.active : Palette.iconSquare,
+            .background(isActive ? Palette.activeSquare : Palette.iconSquare,
                         in: .rect(cornerRadius: size / 3.5, style: .continuous))
             .accessibilityHidden(true)
     }
@@ -168,12 +257,19 @@ private struct ThickSlider: View {
     let label: String
     let valueText: String
     var symbol: String?
+    /// When set, the track shows this gradient and a knob marks the value, in place of a fill.
+    var gradient: [Color]?
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
             let fraction = Self.fraction(of: value, in: range)
+            if let gradient {
+                GradientTrack(colors: gradient, fraction: fraction, width: width)
+                    .contentShape(.capsule)
+                    .gesture(dragGesture(width: width))
+            } else {
             ZStack(alignment: .leading) {
                 Rectangle()
                     .fill(Palette.track)
@@ -189,14 +285,8 @@ private struct ThickSlider: View {
             }
             .clipShape(.capsule)
             .contentShape(.capsule)
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .onChanged { drag in
-                        guard isEnabled, width > 0 else { return }
-                        let fraction = min(max(drag.location.x / width, 0), 1)
-                        value = range.lowerBound + fraction * (range.upperBound - range.lowerBound)
-                    }
-            )
+            .gesture(dragGesture(width: width))
+            }
         }
         .frame(height: 28)
         .opacity(isEnabled ? 1 : 0.45)
@@ -215,12 +305,49 @@ private struct ThickSlider: View {
         }
     }
 
+    private func dragGesture(width: CGFloat) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { drag in
+                guard isEnabled, width > 0 else { return }
+                let fraction = min(max(drag.location.x / width, 0), 1)
+                value = range.lowerBound + fraction * (range.upperBound - range.lowerBound)
+            }
+    }
+
     private static func fraction(of value: Double, in range: ClosedRange<Double>) -> Double {
         let span = range.upperBound - range.lowerBound
         guard span > 0 else { return 0 }
         return min(max((value - range.lowerBound) / span, 0), 1)
     }
 }
+
+/// A capsule filled with a gradient, with a white knob at the value.
+private struct GradientTrack: View {
+    let colors: [Color]
+    let fraction: Double
+    let width: CGFloat
+
+    var body: some View {
+        let knob: CGFloat = 24
+        ZStack(alignment: .leading) {
+            Capsule()
+                .fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
+            Circle()
+                .fill(Color.white)
+                .frame(width: knob, height: knob)
+                .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
+                .offset(x: 2 + (width - knob - 4) * fraction)
+        }
+    }
+}
+
+/// Warm (yellow) through white to cool (blue), left to right, for colour temperature.
+private let temperatureColors: [Color] = [
+    Color(red: 1.00, green: 0.73, blue: 0.33),
+    Color(red: 1.00, green: 0.97, blue: 0.92),
+    Color(red: 0.62, green: 0.80, blue: 1.00),
+]
 
 /// A slider on its own white tile: label, thick slider, readout (the Home layout).
 private struct SliderTile: View {
@@ -229,6 +356,7 @@ private struct SliderTile: View {
     let range: ClosedRange<Double>
     let readout: String
     var symbol: String?
+    var gradient: [Color]?
 
     var body: some View {
         HStack(spacing: 10) {
@@ -237,7 +365,8 @@ private struct SliderTile: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .frame(width: 100, alignment: .leading)
-            ThickSlider(value: $value, range: range, label: label, valueText: readout, symbol: symbol)
+            ThickSlider(value: $value, range: range, label: label, valueText: readout, symbol: symbol,
+                        gradient: gradient)
             Readout(text: readout)
         }
         .padding(.horizontal, 12)
@@ -313,37 +442,59 @@ private struct HeaderView: View {
     }
 }
 
+/// The tabs on a glass bar; a glass lens behind the selected tab slides sideways to the new one.
 private struct TabBar: View {
     let model: AppViewModel
+    let select: (PanelTab) -> Void
+    /// The tab the lens sits under; follows model.tab with its own sideways animation.
+    @State private var lensTab: PanelTab?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private static let spacing: CGFloat = 2
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: Self.spacing) {
             ForEach(PanelTab.allCases) { tab in
-                TabButton(model: model, tab: tab, isSelected: model.tab == tab)
+                TabButton(tab: tab, isSelected: model.tab == tab) { select(tab) }
+            }
+        }
+        // The lens moves by its x offset only, so it never travels up or down.
+        .background(alignment: .leading) {
+            GeometryReader { proxy in
+                let tabs = PanelTab.allCases
+                let count = CGFloat(tabs.count)
+                let width = (proxy.size.width - Self.spacing * (count - 1)) / count
+                let index = CGFloat(tabs.firstIndex(of: lensTab ?? model.tab) ?? 0)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Palette.selectedTab)
+                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 8, style: .continuous))
+                    .frame(width: width, height: proxy.size.height)
+                    .offset(x: index * (width + Self.spacing))
             }
         }
         .padding(2)
-        .background(Palette.tile, in: .rect(cornerRadius: 10, style: .continuous))
+        .glassEffect(.regular, in: .rect(cornerRadius: 10, style: .continuous))
         .padding(.horizontal, 14)
+        .onChange(of: model.tab) { _, tab in
+            withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82)) {
+                lensTab = tab
+            }
+        }
     }
 }
 
 private struct TabButton: View {
-    let model: AppViewModel
     let tab: PanelTab
     let isSelected: Bool
+    let action: () -> Void
 
     var body: some View {
-        Button {
-            model.tab = tab
-        } label: {
+        Button(action: action) {
             Text(tab.title)
                 .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
                 .foregroundStyle(isSelected ? Color.primary : Palette.secondaryText)
                 .lineLimit(1)
                 .frame(maxWidth: .infinity, minHeight: 34)
-                .background(isSelected ? Palette.selectedTab : Color.clear,
-                            in: .rect(cornerRadius: 8, style: .continuous))
                 .contentShape(.rect)
         }
         .buttonStyle(.plain)
@@ -359,21 +510,22 @@ private struct TabContent: View {
         VStack(alignment: .leading, spacing: 14) {
             switch model.tab {
             case .home:
-                AudioGroup(redirect: model.redirect, sound: model.sound)
+                AudioGroup(sound: model.sound)
                 ScreenGroup(displays: model.displays.displays)
                 LightGroup(lightBar: model.lightBar)
                 PCGroup(pcs: model.pcs)
-            case .redirect:
-                RedirectGroup(model: model, redirect: model.redirect)
             case .sound:
-                AudioDevicesGroup(sound: model.sound, title: "Outputs", rows: model.sound.outputs)
-                AudioDevicesGroup(sound: model.sound, title: "Inputs", rows: model.sound.inputs)
+                AudioDevicePicker(sound: model.sound, title: "Output", rows: model.sound.outputs, showsAutoSwitch: true)
+                AudioDevicePicker(sound: model.sound, title: "Input", rows: model.sound.inputs)
+                RedirectGroup(model: model, redirect: model.redirect)
             case .displays:
                 DisplaysGroup(model: model, displays: model.displays.displays)
-                LightBarGroup(lightBar: model.lightBar)
+            case .lightBar:
+                LightBarTab(model: model, lightBar: model.lightBar, hue: model.hue)
             case .pcs:
                 PCsGroup(model: model, pcs: model.pcs)
             }
+            PanelFooter(model: model)
         }
     }
 }
@@ -422,8 +574,7 @@ private struct SwitchIndicator: View {
             .frame(width: 34, height: 20)
             .overlay(alignment: isOn ? .trailing : .leading) {
                 Circle()
-                    // On: the inverse colour (white in light, dark in dark) so it shows on the strong track.
-                    .fill(isOn ? Palette.inverse : Color.white)
+                    .fill(Color.white)
                     .shadow(color: .black.opacity(0.2), radius: 0.5, y: 0.5)
                     .padding(2)
             }
@@ -469,36 +620,17 @@ private struct CheckIndicator: View {
 }
 
 /// AUDIO: the redirect switch and the default speaker's volume.
+/// AUDIO: the default output's volume. The redirect switch is in the header; the rest of
+/// redirect is on the Sound tab.
 private struct AudioGroup: View {
-    let redirect: RedirectViewModel
     let sound: SoundViewModel
 
     var body: some View {
-        GroupSection(title: "Audio") {
-            RedirectTile(redirect: redirect)
-            if let output = sound.defaultOutput {
+        if let output = sound.defaultOutput, output.hasVolume {
+            GroupSection(title: "Audio") {
                 VolumeTile(row: output)
             }
         }
-    }
-}
-
-private struct RedirectTile: View {
-    let redirect: RedirectViewModel
-
-    var body: some View {
-        Button {
-            redirect.enabled.toggle()
-        } label: {
-            HomeTileLabel(symbol: "arrow.triangle.branch", title: "Redirect",
-                          state: redirect.enabled ? "On" : "Off", isActive: redirect.enabled) {
-                SwitchIndicator(isOn: redirect.enabled)
-            }
-        }
-        .buttonStyle(PressableStyle())
-        .accessibilityLabel("Redirect")
-        .accessibilityValue(redirect.enabled ? "On" : "Off")
-        .accessibilityAddTraits(.isToggle)
     }
 }
 
@@ -539,19 +671,13 @@ private struct VolumeTile: View {
 }
 
 /// SCREEN: monitor input tiles, then one brightness slider per display.
+/// SCREEN: one brightness slider per display. Input switching is on the Displays tab.
 private struct ScreenGroup: View {
     let displays: [DisplayRowViewModel]
-
-    private static let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
 
     var body: some View {
         if hasContent {
             GroupSection(title: "Screen") {
-                LazyVGrid(columns: Self.columns, spacing: 8) {
-                    ForEach(displays) { row in
-                        ScreenInputTiles(row: row, namesDisplay: inputDisplayCount > 1)
-                    }
-                }
                 ForEach(displays) { row in
                     ScreenBrightnessTile(row: row)
                 }
@@ -561,53 +687,6 @@ private struct ScreenGroup: View {
 
     private var hasContent: Bool {
         displays.contains { $0.control == .brightness || $0.control == .brightnessAndInputs }
-    }
-
-    /// Displays that show input tiles; with more than one, each tile names its display.
-    private var inputDisplayCount: Int {
-        displays.reduce(0) { $0 + ($1.control == .brightnessAndInputs && !$1.inputs.isEmpty ? 1 : 0) }
-    }
-}
-
-/// One tile per visible input of a DDC monitor (none for other displays).
-private struct ScreenInputTiles: View {
-    let row: DisplayRowViewModel
-    let namesDisplay: Bool
-
-    var body: some View {
-        if row.control == .brightnessAndInputs {
-            ForEach(row.inputs) { input in
-                ScreenInputTile(row: row, input: input, isSelected: row.selectedInput == input.value,
-                                namesDisplay: namesDisplay)
-            }
-        }
-    }
-}
-
-private struct ScreenInputTile: View {
-    let row: DisplayRowViewModel
-    let input: DisplayInput
-    let isSelected: Bool
-    let namesDisplay: Bool
-
-    var body: some View {
-        Button {
-            row.select(input)
-        } label: {
-            HomeTileLabel(symbol: "display", title: input.name, state: stateLine, isActive: isSelected) {
-                CheckIndicator(isOn: isSelected)
-            }
-        }
-        .buttonStyle(PressableStyle())
-        .accessibilityLabel("\(row.name): \(input.name)")
-        .accessibilityValue(isSelected ? "Showing" : "Not showing")
-        .accessibilityAddTraits(isSelected ? .isSelected : [])
-    }
-
-    private var stateLine: String {
-        namesDisplay
-            ? (isSelected ? "\(row.name) · Showing" : row.name)
-            : (isSelected ? "Showing" : "Tap to show")
     }
 }
 
@@ -632,6 +711,7 @@ private struct LightGroup: View {
             GroupSection(title: "Light") {
                 LampTile(lightBar: lightBar)
                 LampBrightnessTile(lightBar: lightBar)
+                LampColourTile(lightBar: lightBar)
             }
         }
     }
@@ -654,6 +734,16 @@ private struct LampTile: View {
         .accessibilityLabel("Lamp")
         .accessibilityValue(lightBar.isOn ? "On" : "Off")
         .accessibilityAddTraits(.isToggle)
+    }
+}
+
+private struct LampColourTile: View {
+    let lightBar: LightBarModel
+
+    var body: some View {
+        @Bindable var lightBar = lightBar
+        SliderTile(label: "Colour", value: $lightBar.temperature, range: LightBarModel.temperatureRange,
+                   readout: "\(Int(lightBar.temperature)) K", gradient: temperatureColors)
     }
 }
 
@@ -730,15 +820,15 @@ private struct RedirectGroup: View {
     let redirect: RedirectViewModel
 
     var body: some View {
-        GroupSection(title: "Levels") {
-            MeterView(meter: redirect.meter)
-                .padding(12)
-                .tile()
-        }
-        GroupSection(title: "Route") {
-            RedirectControls(model: model, redirect: redirect)
-                .padding(12)
-                .tile()
+        GroupSection(title: "Redirect") {
+            VStack(spacing: 0) {
+                MeterView(meter: redirect.meter)
+                    .padding(12)
+                Divider().padding(.leading, 12)
+                RedirectControls(model: model, redirect: redirect)
+                    .padding(12)
+            }
+            .tile()
         }
     }
 }
@@ -872,84 +962,156 @@ private struct MeterBar: View {
 
 // MARK: - Sound tab
 
-private struct AudioDevicesGroup: View {
+/// One direction of the Sound tab: a pop-up of devices that sets the system default, then the
+/// chosen device's mute and volume.
+private struct AudioDevicePicker: View {
     let sound: SoundViewModel
     let title: String
     let rows: [AudioDeviceRowViewModel]
+    /// Adds the auto-switch choices under the volume (outputs only).
+    var showsAutoSwitch = false
+
+    private var current: AudioDeviceRowViewModel? {
+        rows.first(where: \.isDefault)
+    }
+
+    private var selection: Binding<String> {
+        Binding {
+            current?.id ?? ""
+        } set: { id in
+            if let row = rows.first(where: { $0.id == id }) {
+                sound.makeDefault(row)
+            }
+        }
+    }
 
     var body: some View {
         GroupSection(title: title) {
-            VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 10) {
                 if rows.isEmpty {
                     NoteText(text: "No devices")
-                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                        .padding(.horizontal, 12)
-                }
-                ForEach(rows) { row in
-                    AudioRowView(sound: sound, row: row)
-                    if row.id != rows.last?.id {
-                        Divider().padding(.leading, 12)
+                        .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                } else {
+                    Picker(title, selection: selection) {
+                        if current == nil {
+                            Text("None").tag("")
+                        }
+                        ForEach(rows) { row in
+                            Text(row.name).tag(row.id)
+                        }
+                    }
+                    .pickerStyle(.menu)
+                    .labelsHidden()
+                    .buttonSizing(.flexible)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityLabel("\(title) device")
+                    if let current {
+                        AudioVolumeControls(row: current)
                     }
                 }
+                if showsAutoSwitch {
+                    Divider()
+                    AutoSwitchControls(sound: sound)
+                }
             }
+            .padding(12)
             .tile()
         }
     }
 }
 
-private struct AudioRowView: View {
+/// Auto switch, in the Output tile: the output to switch to when it connects, and the one to go
+/// back to when it disconnects.
+private struct AutoSwitchControls: View {
     let sound: SoundViewModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Auto switch")
+                .font(.system(size: 13, weight: .semibold))
+            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 8) {
+                GridRow {
+                    ControlLabel(text: "Connects")
+                    OutputChoice(sound: sound, title: "Switch to when it connects", none: "Off",
+                                 chosen: sound.autoSwitchOutput, choose: sound.setAutoSwitchOutput)
+                }
+                GridRow {
+                    ControlLabel(text: "Default")
+                    OutputChoice(sound: sound, title: "Default output, used when it disconnects", none: "Let macOS choose",
+                                 chosen: sound.fallbackOutput, choose: sound.setFallbackOutput)
+                        .disabled(sound.autoSwitchOutput == nil)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// A pop-up of outputs plus a "none" item; a chosen output that is not connected stays listed.
+private struct OutputChoice: View {
+    let sound: SoundViewModel
+    let title: String
+    let none: String
+    let chosen: RememberedDevice?
+    let choose: (AudioDeviceRowViewModel?) -> Void
+
+    private var selection: Binding<String> {
+        Binding {
+            chosen?.uid ?? ""
+        } set: { uid in
+            if uid.isEmpty {
+                choose(nil)
+            } else if let row = sound.outputs.first(where: { $0.id == uid }) {
+                choose(row)
+            }
+        }
+    }
+
+    var body: some View {
+        Picker(title, selection: selection) {
+            Text(none).tag("")
+            ForEach(sound.outputs) { row in
+                Text(row.name).tag(row.id)
+            }
+            if let chosen, !sound.outputs.contains(where: { $0.id == chosen.uid }) {
+                Text("\(chosen.name) (not connected)").tag(chosen.uid)
+            }
+        }
+        .pickerStyle(.menu)
+        .labelsHidden()
+        .buttonSizing(.flexible)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// Mute button and volume slider for one device.
+private struct AudioVolumeControls: View {
     let row: AudioDeviceRowViewModel
 
     var body: some View {
         @Bindable var row = row
-        VStack(alignment: .leading, spacing: 4) {
-            Button {
-                sound.makeDefault(row)
-            } label: {
-                HStack(spacing: 10) {
-                    CheckIndicator(isOn: row.isDefault)
-                    Text(row.name)
-                        .font(.system(size: 13, weight: row.isDefault ? .semibold : .regular))
-                        .foregroundStyle(Color.primary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer(minLength: 4)
-                    Text(row.isDefault ? "Default" : "Make default")
-                        .font(.system(size: 11))
-                        .foregroundStyle(row.isDefault ? Color.primary : Palette.secondaryText)
+        HStack(spacing: 8) {
+            if row.hasMute {
+                Button {
+                    row.isMuted.toggle()
+                } label: {
+                    IconSquare(symbol: muteSymbol, isActive: row.isMuted, size: 36)
                 }
-                .frame(minHeight: 36)
-                .contentShape(.rect)
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel("Mute \(row.name)")
+                .accessibilityValue(row.isMuted ? "Muted" : "Not muted")
+                .accessibilityAddTraits(.isToggle)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(row.name), default \(row.isInput ? "input" : "output")")
-            .accessibilityValue(row.isDefault ? "On" : "Off")
-            HStack(spacing: 8) {
-                if row.hasMute {
-                    Button {
-                        row.isMuted.toggle()
-                    } label: {
-                        IconSquare(symbol: muteSymbol, isActive: row.isMuted, size: 36)
-                    }
-                    .buttonStyle(PressableStyle())
-                    .accessibilityLabel("Mute \(row.name)")
-                    .accessibilityValue(row.isMuted ? "Muted" : "Not muted")
-                    .accessibilityAddTraits(.isToggle)
-                }
-                if row.hasVolume {
-                    ThickSlider(value: $row.volume, range: 0...1, label: "\(row.name) volume",
-                                valueText: percentText(row.volume))
-                    Readout(text: percentText(row.volume))
-                } else {
-                    NoteText(text: "No volume control")
-                    Spacer(minLength: 0)
-                }
+            if row.hasVolume {
+                ThickSlider(value: $row.volume, range: 0...1, label: "\(row.name) volume",
+                            valueText: percentText(row.volume))
+                Readout(text: percentText(row.volume))
+            } else {
+                NoteText(text: "No volume control")
+                Spacer(minLength: 0)
             }
-            .frame(minHeight: 36)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .frame(minHeight: 36)
     }
 
     private var muteSymbol: String {
@@ -1086,79 +1248,269 @@ private struct DisplayInputButton: View {
 
 // MARK: - Light bar (Displays tab)
 
-private struct LightBarGroup: View {
+/// The Light Bar tab, laid out as the iScreen Menu panel it replaces: the lamp's status and
+/// power, brightness and colour, a two-column grid of switches, then menu rows for presence,
+/// ambient light and presets. Greyed out while no lamp is connected.
+private struct LightBarTab: View {
+    let model: AppViewModel
+    let lightBar: LightBarModel
+    let hue: HueViewModel
+
+    var body: some View {
+        @Bindable var lightBar = lightBar
+        LampHeader(lightBar: lightBar)
+        Group {
+            VStack(spacing: 8) {
+                ThickSlider(value: $lightBar.brightness, range: LightBarModel.brightnessRange,
+                            label: "Light bar brightness", valueText: "\(Int(lightBar.brightness))%",
+                            symbol: "sun.max.fill")
+                    .disabled(lightBar.isAutoLight)
+                ThickSlider(value: $lightBar.temperature, range: LightBarModel.temperatureRange,
+                            label: "Light bar colour temperature",
+                            valueText: "\(Int(lightBar.temperature)) kelvin", gradient: temperatureColors)
+                    .disabled(lightBar.autoTemperature.isControllingTemperature)
+            }
+            LampToggleGrid(lightBar: lightBar, hue: hue)
+            LampMenuRows(model: model, lightBar: lightBar)
+        }
+        .disabled(!lightBar.isConnected)
+    }
+}
+
+/// "iScreenBar", a status dot with the lamp's level, and the round power button.
+private struct LampHeader: View {
     let lightBar: LightBarModel
 
     var body: some View {
-        GroupSection(title: "Light Bar") {
-            if lightBar.isConnected {
-                LightBarControls(lightBar: lightBar)
-                    .padding(12)
-                    .tile()
-            } else {
-                NoteText(text: "Light bar not connected")
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .padding(.horizontal, 12)
-                    .tile()
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("iScreenBar")
+                    .font(.system(size: 15, weight: .semibold))
+                HStack(spacing: 5) {
+                    Circle()
+                        .fill(dotColor)
+                        .frame(width: 7, height: 7)
+                        .accessibilityHidden(true)
+                    Text(status)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Palette.secondaryText)
+                        .lineLimit(1)
+                }
             }
+            Spacer(minLength: 8)
+            Button {
+                lightBar.isOn.toggle()
+            } label: {
+                Image(systemName: "power")
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(lightBar.isOn ? Palette.inverse : Color.primary)
+                    .frame(width: 40, height: 40)
+                    .background(lightBar.isOn ? Palette.fill : Palette.tile, in: .circle)
+                    .contentShape(.circle)
+            }
+            .buttonStyle(PressableStyle())
+            .disabled(!lightBar.isConnected)
+            .accessibilityLabel("Light bar power")
+            .accessibilityValue(lightBar.isOn ? "On" : "Off")
+            .accessibilityAddTraits(.isToggle)
+        }
+    }
+
+    private var dotColor: Color {
+        guard lightBar.isConnected else { return Color.secondary.opacity(0.5) }
+        return lightBar.isHealthy ? .green : .orange
+    }
+
+    private var status: String {
+        guard lightBar.isConnected else { return "Not connected" }
+        let state = lightBar.isHealthy ? "Connected" : "Sync problem"
+        guard lightBar.isOn else { return "\(state) · Off" }
+        return "\(state) · \(Int(lightBar.brightness))% · \(Int(lightBar.temperature))K"
+    }
+}
+
+/// The switches, two per row: automatic ones on the left, syncing ones on the right.
+private struct LampToggleGrid: View {
+    let lightBar: LightBarModel
+    let hue: HueViewModel
+
+    private static let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+
+    var body: some View {
+        @Bindable var lightBar = lightBar
+        @Bindable var displaySync = lightBar.displaySync
+        @Bindable var presence = lightBar.presence
+        @Bindable var hue = hue
+        let auto = lightBar.autoTemperature
+        LazyVGrid(columns: Self.columns, spacing: 8) {
+            LampToggle(title: "Auto Light", symbol: "sun.max", note: "From lamp sensor", isOn: $lightBar.isAutoLight)
+                .disabled(!lightBar.canChangeAutoLight)
+            LampToggle(title: "Follow Display", symbol: "display", note: "Keeps the offset",
+                       isOn: $displaySync.isBrightnessFollowEnabled)
+                .disabled(!displaySync.canChange)
+            LampToggle(title: "Auto Color", symbol: "circle.lefthalf.filled", note: "By time of day",
+                       isOn: modeBinding(auto, .time))
+                .disabled(!auto.canChange)
+            LampToggle(title: "Sleep Sync", symbol: "moon.zzz", note: "Off on sleep",
+                       isOn: $displaySync.isSleepSyncEnabled)
+                .disabled(!displaySync.canChange)
+            LampToggle(title: "Auto Tone", symbol: "circle.dashed.inset.filled", note: "Display white point",
+                       isOn: modeBinding(auto, .trueTone))
+                .disabled(!auto.canChange)
+            LampToggle(title: "Hue Sync", symbol: "lightbulb.2", note: "Hue follows", isOn: $hue.isEnabled)
+                .disabled(hue.needsSetup)
+            LampToggle(title: "Presence", symbol: "figure.seated.side", note: "Off when away",
+                       isOn: $presence.isEnabled)
+                .disabled(!presence.canChange)
+            LampToggle(title: "Video Mode", symbol: "video", note: nil, isOn: $lightBar.isVideoMode)
+        }
+    }
+
+    /// On while auto temperature is in `mode`; turning it on switches to that mode, off to off.
+    private func modeBinding(_ auto: LightBarAutoTemperatureViewModel,
+                             _ mode: LightBarAutoTemperatureMode) -> Binding<Bool> {
+        Binding {
+            auto.mode == mode
+        } set: { isOn in
+            auto.mode = isOn ? mode : .off
         }
     }
 }
 
-private struct LightBarControls: View {
+/// A Control Center style switch: an icon circle that fills with the accent when on, the
+/// title, and a short note under it while on.
+private struct LampToggle: View {
+    let title: String
+    let symbol: String
+    let note: String?
+    @Binding var isOn: Bool
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Button {
+            isOn.toggle()
+        } label: {
+            HStack(spacing: 9) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(isOn ? Palette.inverse : Color.primary)
+                    .frame(width: 30, height: 30)
+                    .background(isOn ? Palette.fill : Palette.iconSquare, in: .circle)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(title)
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.85)
+                    if isOn, let note {
+                        Text(note)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Palette.secondaryText)
+                            .lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 9)
+            .frame(maxWidth: .infinity, minHeight: 50, alignment: .leading)
+            .tile()
+            .opacity(isEnabled ? 1 : 0.45)
+            .contentShape(.rect)
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel(title)
+        .accessibilityValue(isOn ? "On" : "Off")
+        .accessibilityAddTraits(.isToggle)
+    }
+}
+
+/// Presence Settings, Ambient Light Calibration and Light Preset as menu rows, each opening a
+/// menu of its options.
+private struct LampMenuRows: View {
+    let model: AppViewModel
     let lightBar: LightBarModel
 
     var body: some View {
-        @Bindable var lightBar = lightBar
-        Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 12) {
-            GridRow {
-                ControlLabel(text: "Power")
-                HStack {
-                    Text(lightBar.isOn ? "On" : "Off")
-                        .font(.system(size: 13))
-                    Spacer()
-                    Toggle("Light bar power", isOn: $lightBar.isOn)
-                        .toggleStyle(NeutralSwitchStyle())
-                        .labelsHidden()
+        @Bindable var presence = lightBar.presence
+        @Bindable var ambient = lightBar.ambient
+        let modes = lightBar.modes
+        VStack(alignment: .leading, spacing: 0) {
+            Divider()
+                .padding(.bottom, 5)
+            MenuRow(title: "Presence Settings") {
+                Picker("Away time", selection: $presence.awayTimeSeconds) {
+                    ForEach(LightBarPresenceViewModel.awayTimeOptions, id: \.self) { seconds in
+                        Text("\(seconds / 60) minutes").tag(seconds)
+                    }
                 }
+                .pickerStyle(.inline)
+                Picker("Sensitivity", selection: $presence.sensitivity) {
+                    ForEach(LightBarPresenceSensitivity.allCases, id: \.rawValue) { level in
+                        Text(level.name).tag(level)
+                    }
+                }
+                .pickerStyle(.inline)
             }
-            GridRow {
-                ControlLabel(text: "Brightness")
-                HStack(spacing: 8) {
-                    ThickSlider(value: $lightBar.brightness, range: LightBarModel.brightnessRange,
-                                label: "Light bar brightness", valueText: "\(Int(lightBar.brightness))%",
-                                symbol: "sun.max.fill")
-                    Readout(text: "\(Int(lightBar.brightness))%", width: 46)
-                }
-                .disabled(lightBar.isAutoLight)
+            .disabled(!presence.canChangeOptions)
+            MenuRow(title: "Ambient Light Calibration") {
+                Toggle("Turn Light On/Off by Ambient Light", isOn: $ambient.isEnabled)
+                    .disabled(!ambient.canEnable)
+                Divider()
+                Button("Set Current Light as Off Point") { ambient.captureOffPoint() }
+                    .disabled(!ambient.canCapture)
+                Button("Set Current Light as On Point") { ambient.captureOnPoint() }
+                    .disabled(!ambient.canCapture)
+                Divider()
+                Text("Ambient now: \(ambient.currentReading.map(String.init) ?? "–")")
+                Text("Off above \(ambient.offPoint.map(String.init) ?? "–") · On below \(ambient.onPoint.map(String.init) ?? "–")")
+                Text(ambient.statusText)
             }
-            GridRow {
-                ControlLabel(text: "Colour")
-                HStack(spacing: 6) {
-                    Image(systemName: "flame.fill")
-                        .foregroundStyle(Color.orange.opacity(0.85))
-                        .accessibilityHidden(true)
-                    ThickSlider(value: $lightBar.temperature, range: LightBarModel.temperatureRange,
-                                label: "Light bar colour temperature",
-                                valueText: "\(Int(lightBar.temperature)) kelvin")
-                    Image(systemName: "snowflake")
-                        .foregroundStyle(Color.cyan.opacity(0.85))
-                        .accessibilityHidden(true)
-                    Readout(text: "\(Int(lightBar.temperature)) K", width: 46)
+            MenuRow(title: "Light Preset: \(modes.currentName.isEmpty ? "None" : modes.currentName)") {
+                ForEach(Array(modes.presets.enumerated()), id: \.element.name) { index, preset in
+                    Toggle(isOn: Binding(get: { preset.name == modes.currentName },
+                                         set: { _ in modes.apply(at: index) })) {
+                        Text("\(preset.name)  \(preset.brightness)% · \(preset.temperature)K")
+                    }
                 }
-            }
-            GridRow {
-                ControlLabel(text: "Auto")
-                HStack {
-                    Text("Brightness from room light")
-                        .font(.system(size: 13))
-                    Spacer()
-                    Toggle("Auto brightness", isOn: $lightBar.isAutoLight)
-                        .toggleStyle(NeutralSwitchStyle())
-                        .labelsHidden()
-                }
+                Divider()
+                Button("Mode Center…") { model.showSettings(.lightBar) }
             }
         }
+        // The highlight reaches a little past the tiles, as a menu's does past its text.
+        .padding(.horizontal, -6)
+    }
+}
+
+/// A menu-style row with a trailing chevron that opens a menu, highlighted under the pointer.
+private struct MenuRow<Items: View>: View {
+    let title: String
+    @ViewBuilder let items: Items
+    @State private var isHovered = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    var body: some View {
+        Menu {
+            items
+        } label: {
+            HStack {
+                Text(title)
+                    .font(.system(size: 13))
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 11, weight: .semibold))
+            }
+            .foregroundStyle(isHovered && isEnabled ? Color.white : Color.primary)
+            .padding(.horizontal, 6)
+            .frame(height: 24)
+            .background(isHovered && isEnabled ? Color.accentColor : Color.clear,
+                        in: .rect(cornerRadius: 6, style: .continuous))
+            .contentShape(.rect)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .onHover { isHovered = $0 }
+        .opacity(isEnabled ? 1 : 0.45)
     }
 }
 

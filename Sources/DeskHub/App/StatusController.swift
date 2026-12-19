@@ -1,64 +1,59 @@
 import AppKit
 import SwiftUI
 
-/// The panel as it sits in the menu: at its natural height, reporting that height whenever it
-/// changes (for example on a tab switch) so the menu item can be resized to match.
-private struct MenuPanel: View {
-    let model: AppViewModel
-    let onHeightChange: (CGFloat) -> Void
-
-    var body: some View {
-        PanelView(model: model)
-            .fixedSize(horizontal: false, vertical: true)
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.size.height
-            } action: { height in
-                onHeightChange(height)
-            }
-    }
-}
-
-/// The menu bar item and its menu: the panel as the top item, native items below it.
+/// The menu bar item and the glass panel window it opens: a click on the icon toggles the
+/// window, which hangs from the menu bar under the icon. A click anywhere else, Escape or ⌘W
+/// closes it; ⌘, opens Settings and ⌘Q quits.
 @MainActor
-final class StatusController: NSObject, NSMenuDelegate {
+final class StatusController: NSObject {
     private let model: AppViewModel
     private let redirector: Redirector
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
-    private let menu = NSMenu()
-    private let panelItem = NSMenuItem()
-    private var panelView: NSHostingView<MenuPanel>?
-    private let loginItem = NSMenuItem(title: "Start at Login", action: nil, keyEquivalent: "")
+    private var hostingView: NSHostingView<MenuPanel>!
+    private var window: PanelWindow!
+    /// Click monitors that close the window; installed while it is open.
+    private var eventMonitors: [Any] = []
+    /// Counts openings; each one gives the card a fresh identity.
+    private var openCount = 0
+    /// Observers that close the window when focus or the Space changes; installed while open.
+    private var focusObservers: [(NotificationCenter, NSObjectProtocol)] = []
+    /// The card's height, as last reported (where it is or is animating to).
+    private var cardHeight: CGFloat = 400
+
+    /// Gap between the menu bar and the top of the window.
+    private static let gap: CGFloat = 5
+    /// Distance kept from the screen's edges.
+    private static let margin: CGFloat = 8
 
     init(model: AppViewModel, redirector: Redirector) {
         self.model = model
         self.redirector = redirector
         super.init()
 
-        let panelView = NSHostingView(rootView: MenuPanel(model: model) { [weak self] height in
-            self?.panelHeightChanged(height)
-        })
-        panelView.setFrameSize(NSSize(width: PanelMetrics.width, height: max(panelView.fittingSize.height, 200)))
-        self.panelView = panelView
-        panelItem.view = panelView
+        hostingView = NSHostingView(rootView: makePanel(maxHeight: 900))
+        // The window sizes the hosting view; it never sizes itself.
+        hostingView.sizingOptions = []
+        window = PanelWindow(content: hostingView)
+        window.onClose = { [weak self] in self?.closePanel() }
+        window.onSettings = { [weak self] in self?.openSettings() }
 
-        loginItem.target = self
-        loginItem.action = #selector(toggleStartAtLogin)
-        let settingsItem = NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ",")
-        settingsItem.target = self
-        let quitItem = NSMenuItem(title: "Quit DeskHub", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        quitItem.target = NSApp
-
-        menu.delegate = self
-        menu.autoenablesItems = false
-        menu.addItem(panelItem)
-        menu.addItem(.separator())
-        menu.addItem(settingsItem)
-        menu.addItem(loginItem)
-        menu.addItem(.separator())
-        menu.addItem(quitItem)
-        statusItem.menu = menu
+        if let button = statusItem.button {
+            button.target = self
+            button.action = #selector(togglePanel)
+            // Open on mouse down, as a menu does.
+            button.sendAction(on: [.leftMouseDown, .rightMouseDown])
+        }
         model.stateChanged()
         updateIcon()
+    }
+
+    private func makePanel(maxHeight: CGFloat) -> MenuPanel {
+        MenuPanel(model: model, openID: openCount, maxHeight: maxHeight, onTargetHeight: { [weak self] height in
+            self?.cardHeight = height
+            self?.fitWindow(toCard: height, shrink: false)
+        }, onSettledHeight: { [weak self] height in
+            self?.fitWindow(toCard: height, shrink: true)
+        })
     }
 
     /// Called by the app when the redirect state changes.
@@ -113,36 +108,133 @@ final class StatusController: NSObject, NSMenuDelegate {
         return image
     }
 
-    /// Resizes the menu item to the panel's new height; the menu re-lays itself out, also while open.
-    private func panelHeightChanged(_ height: CGFloat) {
-        guard let panelView, height > 0, abs(panelView.frame.height - height) > 0.5 else { return }
-        panelView.setFrameSize(NSSize(width: PanelMetrics.width, height: height))
-        menu.itemChanged(panelItem)
+    // MARK: Opening and closing
+
+    @objc private func togglePanel() {
+        if window.isVisible {
+            closePanel()
+        } else {
+            openPanel()
+        }
     }
 
-    /// Closes the menu if it is open (the Settings window is about to take over).
-    func closeMenu() {
-        menu.cancelTracking()
+    /// Opens the window under the icon. `closesOnOutsideClick` is off only for the menu test, so
+    /// clicks elsewhere on screen don't end it.
+    private func openPanel(closesOnOutsideClick: Bool = true) {
+        guard !window.isVisible, let button = statusItem.button, let buttonWindow = button.window else { return }
+        model.panelDidOpen()
+
+        // Under the icon, left edges aligned as a menu's are, kept on screen. A tab taller than
+        // the room below the menu bar scrolls.
+        let anchor = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
+        let visible = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame ?? anchor
+        let x = min(max(anchor.minX, visible.minX + Self.margin), visible.maxX - Self.margin - PanelMetrics.width)
+        let top = anchor.minY - Self.gap
+        // The window reaches past the card by the shadow insets; fitWindow sets its height.
+        let insets = MenuPanel.shadowInsets
+        window.setFrame(NSRect(x: x - insets.left, y: top + insets.top - 1,
+                               width: PanelMetrics.width + insets.left + insets.right, height: 1), display: false)
+        openCount += 1
+        hostingView.rootView = makePanel(maxHeight: top - visible.minY - Self.margin - insets.bottom)
+        fitWindow(toCard: cardHeight, shrink: true)
+        hostingView.layoutSubtreeIfNeeded()
+        window.orderFrontRegardless()
+        window.makeKey()
+        button.highlight(true)
+        if closesOnOutsideClick {
+            installEventMonitors()
+            installFocusObservers()
+        }
     }
 
-    @objc private func openSettings() {
+    /// Closes the window if it is open (also when the Settings window is about to take over).
+    func closePanel() {
+        guard window.isVisible else { return }
+        removeEventMonitors()
+        window.orderOut(nil)
+        statusItem.button?.highlight(false)
+        model.panelDidClose()
+    }
+
+    private func openSettings() {
+        closePanel()
         model.showSettings(model.settingsSection)
     }
 
-    @objc private func toggleStartAtLogin() {
-        model.startAtLogin.toggle()
-        loginItem.state = model.startAtLogin ? .on : .off
+    /// A click outside the window closes it: in another app (global monitor) or in another of
+    /// our windows (local monitor). A click on the icon is left to togglePanel.
+    private func installEventMonitors() {
+        removeEventMonitors()
+        let mouseDowns: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mouseDowns, handler: { [weak self] _ in
+            MainActor.assumeIsolated { self?.closePanel() }
+        }) {
+            eventMonitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mouseDowns, handler: { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                if event.window === self.window {
+                    // The window is larger than the card: a click on its clear margin is outside.
+                    if !self.cardFrame.contains(event.locationInWindow) {
+                        self.closePanel()
+                    }
+                } else if event.window !== self.statusItem.button?.window {
+                    self.closePanel()
+                }
+            }
+            return event
+        }) {
+            eventMonitors.append(local)
+        }
     }
 
-    // MARK: NSMenuDelegate
-
-    func menuWillOpen(_ menu: NSMenu) {
-        model.panelDidOpen()
-        loginItem.state = model.startAtLogin ? .on : .off
+    private func removeEventMonitors() {
+        eventMonitors.forEach(NSEvent.removeMonitor)
+        eventMonitors.removeAll()
+        focusObservers.forEach { center, token in center.removeObserver(token) }
+        focusObservers.removeAll()
     }
 
-    func menuDidClose(_ menu: NSMenu) {
-        model.panelDidClose()
+    /// As a menu does, the window also closes when it loses focus (⌘Tab, another app or
+    /// window coming forward) and when the Space changes.
+    private func installFocusObservers() {
+        let close: @Sendable (Notification) -> Void = { [weak self] _ in
+            MainThread.run { self?.closePanel() }
+        }
+        let local = NotificationCenter.default
+        let workspace = NSWorkspace.shared.notificationCenter
+        focusObservers = [
+            (local, local.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: nil, using: close)),
+            (workspace, workspace.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification, object: nil, queue: nil, using: close)),
+            (workspace, workspace.addObserver(forName: NSWorkspace.didActivateApplicationNotification, object: nil, queue: nil, using: close)),
+        ]
+    }
+
+    // MARK: Height
+
+    /// Sizes the window to hold a card of `height` plus its shadow insets, top edge fixed. The
+    /// card animates inside the window, so the window grows at once, before the card does, and
+    /// shrinks only once the card has settled (`shrink`): the change is always in the clear
+    /// part of the window.
+    private func fitWindow(toCard height: CGFloat, shrink: Bool) {
+        // The hosting view is made before the window, so it may report a height first.
+        guard let window else { return }
+        let insets = MenuPanel.shadowInsets
+        let windowHeight = (height + insets.top + insets.bottom).rounded(.up)
+        var frame = window.frame
+        guard windowHeight > frame.height || (shrink && windowHeight < frame.height) else { return }
+        frame.origin.y = frame.maxY - windowHeight
+        frame.size.height = windowHeight
+        window.setFrame(frame, display: window.isVisible)
+    }
+
+    /// The card's rectangle in window coordinates.
+    private var cardFrame: NSRect {
+        let insets = MenuPanel.shadowInsets
+        let bounds = window.contentView?.bounds ?? .zero
+        return NSRect(x: insets.left, y: bounds.maxY - insets.top - cardHeight,
+                      width: PanelMetrics.width, height: cardHeight)
     }
 
     // MARK: Self-test support
@@ -162,8 +254,8 @@ final class StatusController: NSObject, NSMenuDelegate {
         write(view, to: path)
     }
 
-    /// Opens the real menu, steps through every tab, logs the menu's size for each and saves a
-    /// PNG per tab into `directory`, then closes the menu. Shows whether the menu follows the
+    /// Opens the real panel window, steps through every tab, logs the window's size for each and
+    /// saves a PNG per tab into `directory`, then closes it. Shows whether the window follows the
     /// panel when its height changes.
     func runMenuTest(directory: String?) {
         let tabs = PanelTab.allCases
@@ -172,22 +264,21 @@ final class StatusController: NSObject, NSMenuDelegate {
                 self?.model.tab = tab
             }
             MainThread.run(after: 1.9 + Double(index) * 1.2) { [weak self] in
-                guard let controller = self, let panel = controller.panelView else { return }
-                let window = panel.window
+                guard let controller = self, let panel = controller.hostingView else { return }
+                let window = controller.window.isVisible ? controller.window : nil
                 Log.write("menutest: tab \(tab.rawValue) panel \(Int(panel.frame.width))x\(Int(panel.frame.height)) "
-                    + "fitting \(Int(panel.fittingSize.height)) "
-                    + "menu window \(window.map { "\(Int($0.frame.width))x\(Int($0.frame.height))" } ?? "none")")
+                    + "window \(window.map { "\(Int($0.frame.width))x\(Int($0.frame.height))" } ?? "closed")")
                 if let directory {
                     controller.write(panel, to: "\(directory)/menu-\(tab.rawValue).png")
                 }
             }
         }
         MainThread.run(after: 1.5 + Double(tabs.count) * 1.2) { [weak self] in
-            self?.menu.cancelTracking()
+            self?.closePanel()
             Log.write("menutest: done")
         }
-        Log.write("menutest: opening menu")
-        statusItem.button?.performClick(nil)
+        Log.write("menutest: opening panel")
+        openPanel(closesOnOutsideClick: false)
     }
 
     private func write(_ view: NSView, to path: String) {

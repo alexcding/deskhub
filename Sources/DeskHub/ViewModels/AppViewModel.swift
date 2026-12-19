@@ -4,7 +4,7 @@ import Observation
 /// The app's state, one view model per feature, plus navigation and the login item. Owned by
 /// the app delegate; views take it (or one of its feature models) as a plain `let`.
 ///
-/// Lifecycle: nothing is read from the system until a presenter (the menu panel or the Settings
+/// Lifecycle: nothing is read from the system until a presenter (the panel window or the Settings
 /// window) appears. While at least one is visible this object runs the only timers: the meter
 /// at 10 Hz and a full refresh every second. Feature view models have no timers of their own.
 @MainActor
@@ -28,8 +28,14 @@ final class AppViewModel: AssignsChanges {
     var settingsSection = SettingsSection.redirect
     private var storedTab: PanelTab
     private var storedStartAtLogin = false
+    private var storedBrightnessKeysFollowPointer = true
+    /// False while the brightness keys are on but macOS hasn't given DeskHub Accessibility
+    /// access, which catching them needs. Set by the app.
+    var brightnessKeysHaveAccess = true
+    /// Set by the app: called when the brightness-keys setting changes.
+    @ObservationIgnored var onBrightnessKeysChange: (() -> Void)?
 
-    /// Set by the app: shows the Settings window (and closes the menu first).
+    /// Set by the app: shows the Settings window (and closes the panel first).
     @ObservationIgnored var onShowSettings: (() -> Void)?
 
     @ObservationIgnored private let settings: Settings
@@ -65,10 +71,12 @@ final class AppViewModel: AssignsChanges {
         lightBar.onTemperatureChange = { [weak hue] in hue?.lampTemperatureChanged($0) }
         redirect = RedirectViewModel(
             settings: settings, redirector: redirector, audio: audio, openPrivacySettings: openPrivacySettings)
-        sound = SoundViewModel(audio: audio)
+        sound = SoundViewModel(audio: audio, settings: settings)
         displays = DisplaysViewModel(settings: settings, service: displayService, now: now, runAfter: runAfter)
         pcs = PCsViewModel(settings: settings, network: network, now: now, runAfter: runAfter)
-        storedTab = settings.panelTab.flatMap(PanelTab.init) ?? .home
+        // The Redirect tab became part of Sound.
+        storedBrightnessKeysFollowPointer = settings.brightnessKeysFollowPointer
+        storedTab = settings.panelTab.flatMap { PanelTab(rawValue: $0 == "redirect" ? "sound" : $0) } ?? .home
     }
 
     // MARK: Navigation and app settings
@@ -95,8 +103,18 @@ final class AppViewModel: AssignsChanges {
         }
     }
 
+    /// The brightness keys change the display under the pointer.
+    var brightnessKeysFollowPointer: Bool {
+        get { storedBrightnessKeysFollowPointer }
+        set {
+            storedBrightnessKeysFollowPointer = newValue
+            settings.brightnessKeysFollowPointer = newValue
+            onBrightnessKeysChange?()
+        }
+    }
+
     /// Opens the Settings window on a section. Used for everything that needs typing or
-    /// pop-up lists, which do not work inside a menu.
+    /// longer lists, which have more room there.
     func showSettings(_ section: SettingsSection) {
         settingsSection = section
         onShowSettings?()
@@ -176,7 +194,7 @@ final class AppViewModel: AssignsChanges {
         refreshTimer = nil
     }
 
-    /// A repeating timer in the common run-loop modes, so it also fires while the menu is open.
+    /// A repeating timer in the common run-loop modes, so it also fires while a menu is open.
     /// It stops itself if this object goes away.
     private func repeating(every interval: TimeInterval, _ body: @escaping @MainActor (AppViewModel) -> Void) -> Timer {
         let timer = Timer(timeInterval: interval, repeats: true) { [weak self] timer in

@@ -5,19 +5,24 @@ another, set the volume of every speaker and microphone, dim and switch your mon
 control a BenQ iScreenBar, and wake PCs on your network.
 
 No Dock icon, no dependencies: one native Swift app that starts at login. Click the menu bar
-icon for a standard menu with the control panel at the top.
+icon for a Liquid Glass panel under it; click elsewhere or press Esc to close it. Requires
+macOS 26 or later.
 
 ## What it does
 
 | Tab | Controls |
 | --- | --- |
-| **Home** | The everyday controls in one place, grouped by Audio, Screen, Light and PC: redirect on/off, speaker volume and mute, monitor input and brightness, lamp, and Wake buttons. |
-| **Redirect** | Live input/output meters and gain for the audio redirect. |
-| **Sound** | Every output and input device with a volume slider and mute, and one click to make it the Mac's default. |
-| **Displays** | Brightness for Apple displays (Studio Display) and for monitors that speak DDC/CI, input buttons for DDC monitors, and the light bar's basic controls. |
+| **Home** | The everyday controls in one place, grouped by Audio, Screen, Light and PC: speaker volume and mute, monitor brightness, lamp, and Wake buttons. The redirect switch is in the header. |
+| **Sound** | Output and input pop-ups that set the Mac's defaults, with volume and mute; auto switch to an output (such as Bluetooth earbuds) when it connects and back to a default when it leaves; and the redirect's meters, route and gain. |
+| **Displays** | Brightness for Apple displays (Studio Display) and for monitors that speak DDC/CI, and input buttons for DDC monitors. |
+| **Light Bar** | The BenQ iScreenBar: power, brightness and colour; switches for auto light, follow display, auto colour, sleep sync, auto tone, Hue sync, presence and video mode; presence settings, ambient light calibration and presets. |
 | **PCs** | Saved PCs with an online/offline dot and a Wake button (Wake-on-LAN). |
 
-Everything that needs typing or lists lives in the **Settings** window (⌘, from the menu):
+The keyboard's brightness keys change the display under the pointer (Apple displays and DDC
+monitors), with the system's brightness pop-up on that display. Works with Apple keyboards and
+with keyboards that send F14/F15 for brightness (Keychron, Logitech). Needs Accessibility access.
+
+Everything that needs typing or setup lives in the **Settings** window (⌘, from the panel):
 
 - **Redirect**: which input plays through which output, sample rate, limiter ceiling. The redirect
   restarts by itself after unplugging, sleep, or a stalled device.
@@ -30,7 +35,7 @@ Everything that needs typing or lists lives in the **Settings** window (⌘, fro
 
 ## Requirements
 
-- macOS 15 or later, Apple Silicon. Built and tested on macOS 27.
+- macOS 26 or later, Apple Silicon. Built and tested on macOS 27.
 - Xcode Command Line Tools (`xcode-select --install`) to build.
 
 ## Build and install
@@ -88,18 +93,18 @@ swift test             # unit tests
 
 Source layout under `Sources/DeskHub`:
 
-- `App/`: the AppKit shell (status item, menu, Settings window).
+- `App/`: the AppKit shell (status item, glass panel window, brightness keys, Settings window).
 - `Services/`: system access behind protocols (audio devices, the redirect engine, displays and
   DDC, the light bar, Hue, the PC network), each with a live implementation.
 - `ViewModels/`: one `@Observable` view model per feature. They take the service protocols, do no
   work in `init`, and are refreshed by `AppViewModel`, which owns the only timers.
-- `Views/`: SwiftUI views for the menu panel and the Settings window.
+- `Views/`: SwiftUI views for the panel and the Settings window.
 
 Tests in `Tests/DeskHubTests` drive the view models through fakes of the service protocols.
 
 Launch arguments for the built app: `--log` prints state changes and one level line per second;
-`--selftest` exercises gain and sample-rate switching once; `--menutest` opens the menu and steps
-through the tabs, logging the menu size for each; `--scantest` runs one network scan and logs the
+`--selftest` exercises gain and sample-rate switching once; `--menutest` opens the panel and steps
+through the tabs, logging the panel size for each; `--scantest` runs one network scan and logs the
 counts; `--render DIR` saves PNGs of the panel.
 
 ## Credits and licence

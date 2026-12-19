@@ -1,7 +1,7 @@
 import Foundation
 
-/// The sections of the Settings window, which holds everything that needs typing or pop-up
-/// lists (neither works reliably inside a menu).
+/// The sections of the Settings window, which holds everything that needs typing, setup or
+/// longer lists.
 enum SettingsSection: String, CaseIterable, Identifiable {
     case redirect, displays, lightBar, pcs
 
@@ -29,16 +29,16 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
 /// The tabs of the panel.
 enum PanelTab: String, CaseIterable, Identifiable {
-    case home, redirect, sound, displays, pcs
+    case home, sound, displays, lightBar, pcs
 
     var id: String { rawValue }
 
     var title: String {
         switch self {
         case .home: return "Home"
-        case .redirect: return "Redirect"
         case .sound: return "Sound"
         case .displays: return "Displays"
+        case .lightBar: return "Light Bar"
         case .pcs: return "PCs"
         }
     }
@@ -47,9 +47,9 @@ enum PanelTab: String, CaseIterable, Identifiable {
     var symbol: String {
         switch self {
         case .home: return "square.grid.2x2"
-        case .redirect: return "arrow.triangle.branch"
         case .sound: return "speaker.wave.2"
         case .displays: return "display"
+        case .lightBar: return "lamp.desk"
         case .pcs: return "desktopcomputer"
         }
     }

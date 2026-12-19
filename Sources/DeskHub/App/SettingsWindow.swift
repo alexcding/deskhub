@@ -1,8 +1,8 @@
 import AppKit
 import SwiftUI
 
-/// The Settings window: a regular window for everything that needs typing or pop-up lists
-/// (device pickers, naming monitor inputs, managing PCs), which a menu cannot host reliably.
+/// The Settings window: a regular window for everything that needs typing, setup or longer
+/// lists (redirect devices, naming monitor inputs, managing PCs, Hue pairing).
 @MainActor
 final class SettingsWindowController: NSObject, NSWindowDelegate {
     private let model: AppViewModel

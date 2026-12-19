@@ -5,7 +5,7 @@ import AVFoundation
 //   --log        print state changes and one level line per second to stdout
 //   --selftest   exercise gain and sample-rate switching once, then keep running (implies --log)
 //   --render DIR write panel.png of the panel into DIR (with --selftest)
-//   --menutest   open the menu, step through the tabs, log the menu size per tab (implies --log);
+//   --menutest   open the panel, step through the tabs, log the panel size per tab (implies --log);
 //                with --render DIR also saves one PNG per tab
 //   --scantest   run one network scan and log how many devices and names were found (implies --log)
 
@@ -31,6 +31,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private lazy var settingsWindow = SettingsWindowController(model: appModel)
     private var tickTimer: Timer?
     private var pendingDeviceChange: Timer?
+    private let brightnessKeys = BrightnessKeys()
+    /// Checks the brightness keys again: every few seconds while Accessibility access is
+    /// missing, and now and then once running, in case access was taken away.
+    private var brightnessKeysRetry: Timer?
+    private var brightnessKeysStarted = false
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let arguments = CommandLine.arguments
@@ -51,15 +56,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusController = controller
         redirector.onStateChange = { [weak controller] in controller?.stateChanged() }
         appModel.onShowSettings = { [weak self] in
-            self?.statusController?.closeMenu()
+            self?.statusController?.closePanel()
             self?.settingsWindow.show()
         }
 
+        appModel.sound.startWatchingDevices()
         AudioSystem.onDevicesChanged { [weak self] in
             MainActor.assumeIsolated { self?.devicesChanged() }
         }
-        // `queue: nil` plus MainThread.run: the main operation queue is not drained while the
-        // menu is open, so a monitor plugged in then would go unnoticed until it closed.
+        // `queue: nil` plus MainThread.run: the main operation queue is not drained while a
+        // menu is tracking, so a monitor plugged in then would go unnoticed until it closed.
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: nil
         ) { [weak self] _ in
@@ -82,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         registerLoginItemOnFirstLaunch()
         requestPermission()
+        setUpBrightnessKeys()
         appModel.startLampAutomationIfPossible()
 
         let renderDirectory = arguments.firstIndex(of: "--render").flatMap {
@@ -100,6 +107,69 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         redirector.stop()
+        // Gives the keyboards their brightness keys back.
+        brightnessKeys.stop()
+    }
+
+    // MARK: Brightness keys
+
+    /// The brightness keys act on the display under the pointer: one step per press (finer
+    /// with ⌥⇧), with the system's pop-up on that display.
+    private func setUpBrightnessKeys() {
+        brightnessKeys.onKey = { [weak self] up, fine, display in
+            guard let value = self?.appModel.displays.stepBrightness(ofDisplay: display, up: up, steps: fine ? 64 : 16)
+            else {
+                Log.write("brightness key: display \(display) can't be set")
+                return
+            }
+            Log.write("brightness key: display \(display) \(up ? "up" : "down") to \(Int((value * 100).rounded()))%")
+            BrightnessHUD.show(value, on: display)
+        }
+        brightnessKeys.canHandle = { [weak self] display in
+            self?.appModel.displays.canStepBrightness(ofDisplay: display) ?? false
+        }
+        appModel.onBrightnessKeysChange = { [weak self] in self?.applyBrightnessKeys(askForAccess: true) }
+        applyBrightnessKeys(askForAccess: !settings.brightnessKeysAccessRequested)
+    }
+
+    /// Starts or stops catching the keys to match the setting. Without Accessibility access it
+    /// asks macOS for it (if `askForAccess`) and tries again every few seconds until granted.
+    private func applyBrightnessKeys(askForAccess: Bool) {
+        brightnessKeysRetry?.invalidate()
+        brightnessKeysRetry = nil
+        guard appModel.brightnessKeysFollowPointer else {
+            brightnessKeys.stop()
+            appModel.brightnessKeysHaveAccess = true
+            return
+        }
+        if AXIsProcessTrusted(), brightnessKeys.start() {
+            if !brightnessKeysStarted {
+                appModel.displays.refresh()  // probe the monitors now, so the first press works
+                Log.write("brightness keys: on")
+            }
+            appModel.brightnessKeysHaveAccess = true
+            brightnessKeysStarted = true
+            // Access can be taken away later; check now and then, and stop if it was.
+            scheduleBrightnessKeysCheck(after: 10)
+            return
+        }
+        brightnessKeysStarted = false
+        brightnessKeys.stop()
+        appModel.brightnessKeysHaveAccess = false
+        if askForAccess {
+            settings.brightnessKeysAccessRequested = true
+            let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+            _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
+        }
+        scheduleBrightnessKeysCheck(after: 3)
+    }
+
+    private func scheduleBrightnessKeysCheck(after seconds: TimeInterval) {
+        let timer = Timer(timeInterval: seconds, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.applyBrightnessKeys(askForAccess: false) }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        brightnessKeysRetry = timer
     }
 
     // MARK: Permission and login item
@@ -142,7 +212,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func devicesChanged() {
         pendingDeviceChange?.invalidate()
-        pendingDeviceChange = MainThread.run(after: 0.5) { [weak self] in self?.redirector.reconcile() }
+        pendingDeviceChange = MainThread.run(after: 0.5) { [weak self] in
+            self?.appModel.sound.devicesChanged()
+            self?.redirector.reconcile()
+        }
     }
 
     private func tick() {
@@ -182,7 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         report(attempt: 0)
     }
 
-    /// Drives the same code paths as the menu: gain change, sample-rate switch and back.
+    /// Drives the same code paths as the panel: gain change, sample-rate switch and back.
     private func runSelfTest(renderDirectory: String?) {
         let originalGain = settings.gainDB
         MainThread.run(after: 5) { [weak self] in
