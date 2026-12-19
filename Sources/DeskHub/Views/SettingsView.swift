@@ -14,7 +14,7 @@ struct SettingsView: View {
             SettingsSectionContent(model: model)
         }
         // Resizable: starts at the ideal size, never smaller than the minimum.
-        .frame(minWidth: 520, idealWidth: 560, maxWidth: .infinity,
+        .frame(minWidth: 600, idealWidth: 620, maxWidth: .infinity,
                minHeight: 440, idealHeight: 760, maxHeight: .infinity)
     }
 }
@@ -41,6 +41,8 @@ private struct SettingsSectionContent: View {
 
     var body: some View {
         switch model.settingsSection {
+        case .general:
+            GeneralSettings(model: model)
         case .redirect:
             RedirectSettings(redirect: model.redirect)
         case .displays:
@@ -63,6 +65,24 @@ private struct FootnoteText: View {
             .font(.callout)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+// MARK: - General
+
+private struct GeneralSettings: View {
+    let model: AppViewModel
+
+    var body: some View {
+        @Bindable var model = model
+        Form {
+            Section {
+                Toggle("Start at Login", isOn: $model.startAtLogin)
+            } footer: {
+                FootnoteText(text: "Opens DeskHub in the menu bar when you log in.")
+            }
+        }
+        .formStyle(.grouped)
     }
 }
 

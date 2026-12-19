@@ -5,15 +5,16 @@ another, set the volume of every speaker and microphone, dim and switch your mon
 control a BenQ iScreenBar, and wake PCs on your network.
 
 No Dock icon, no dependencies: one native Swift app that starts at login. Click the menu bar
-icon for a panel under it; click elsewhere or press Esc to close it. Requires
+icon for a panel under it; click elsewhere or press Esc to close it. The gear at its top right opens Settings
+(including Start at Login) and the power button quits. Requires
 macOS 26 or later.
 
 ## What it does
 
 | Tab | Controls |
 | --- | --- |
-| **Home** | The everyday controls in one place, grouped by Audio, Screen, Light and PC: speaker volume and mute, monitor brightness, lamp, and Wake buttons. The redirect switch is in the header. |
-| **Sound** | Output and input pop-ups that set the Mac's defaults, with volume and mute; auto switch to an output (such as Bluetooth earbuds) when it connects and back to a default when it leaves; and the redirect's meters, route and gain. |
+| **Home** | The everyday controls in one place, grouped by Audio, Screen, Light and PC: speaker volume and mute, monitor brightness, lamp, and Wake buttons. |
+| **Sound** | Output and input pop-ups that set the Mac's defaults, with volume and mute; auto switch to an output (such as Bluetooth earbuds) when it connects and back to a default when it leaves; and the redirect's on/off switch, meters, route and gain. |
 | **Displays** | Brightness for Apple displays (Studio Display) and for monitors that speak DDC/CI, and input buttons for DDC monitors. |
 | **Light Bar** | The BenQ iScreenBar: power, brightness and colour; switches for auto light, follow display, auto colour, sleep sync, auto tone, Hue sync, presence and video mode; presence settings, ambient light calibration and presets. |
 | **PCs** | Saved PCs with an online/offline dot and a Wake button (Wake-on-LAN). |

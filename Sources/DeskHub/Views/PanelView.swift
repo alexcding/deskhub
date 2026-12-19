@@ -3,7 +3,7 @@ import SwiftUI
 
 // The DeskHub panel, shown in the window under the menu bar icon (PanelWindow). Header and
 // tab bar on every tab; the content of the selected tab below. Grouped layout drawn as flat
-// cards on a material, with small uppercase group headers, neutral colours and the Mac's accent colour.
+// solid cards on a solid grey panel, with small uppercase group headers, neutral colours and the Mac's accent colour.
 // Each section and row is its own view so a change (a meter tick, a slider drag) redraws only
 // the view that reads it.
 
@@ -21,12 +21,13 @@ struct PanelView: View {
                 TabBar(model: model, select: select)
             }
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
-            // Sized to the current tab, footer included; scrolls only if that won't fit on screen.
+            // Sized to the current tab; scrolls only if that won't fit on screen.
             ScrollView {
                 TabContent(model: model)
                     .padding(.horizontal, 14)
                     .padding(.top, 12)
-                    .padding(.bottom, 6)
+                    // A little more than the sides, so the last card doesn't sit on the edge.
+                    .padding(.bottom, 20)
             }
             .scrollBounceBehavior(.basedOnSize)
             // No soft edge: it tints the bottom of the scroll area, which shows as a band.
@@ -51,76 +52,18 @@ struct PanelView: View {
     }
 }
 
-// MARK: - Footer
-
-/// The end of every tab: Settings, Start at Login and Quit as native-looking menu items below a
-/// separator. Part of each tab's scrolling content, so it moves with the content.
-private struct PanelFooter: View {
-    let model: AppViewModel
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Divider()
-                .padding(.bottom, 5)
-            FooterRow(title: "Start at Login", isChecked: model.startAtLogin) {
-                model.startAtLogin.toggle()
-            }
-            .accessibilityValue(model.startAtLogin ? "On" : "Off")
-            .accessibilityAddTraits(.isToggle)
-            FooterRow(title: "Quit DeskHub", shortcut: "⌘Q") {
-                NSApp.terminate(nil)
-            }
-        }
-        // The highlight reaches a little past the tiles, as a menu's does past its text.
-        .padding(.horizontal, -6)
-    }
-}
-
-/// One menu-style row: a check column, the title and a shortcut, with the accent highlight a
-/// menu item shows under the pointer.
-private struct FooterRow: View {
-    let title: String
-    var shortcut: String?
-    var isChecked = false
-    let action: () -> Void
-    @State private var isHovered = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .frame(width: 14)
-                    .opacity(isChecked ? 1 : 0)
-                    .accessibilityHidden(true)
-                Text(title)
-                    .font(.system(size: 13))
-                Spacer(minLength: 8)
-                if let shortcut {
-                    Text(shortcut)
-                        .font(.system(size: 13))
-                        .foregroundStyle(isHovered ? Color.white.opacity(0.8) : Palette.secondaryText)
-                        .accessibilityHidden(true)
-                }
-            }
-            .foregroundStyle(isHovered ? Color.white : Color.primary)
-            .padding(.horizontal, 6)
-            .frame(height: 24)
-            .background(isHovered ? Color.accentColor : Color.clear, in: .rect(cornerRadius: 6, style: .continuous))
-            .contentShape(.rect)
-        }
-        .buttonStyle(.plain)
-        .onHover { isHovered = $0 }
-    }
-}
-
 // MARK: - Style
 
-/// Neutral colours layered on the panel's material, plus the Mac's accent colour
+/// Neutral colours on the panel's solid grey, plus the Mac's accent colour
 /// for things that are on: a soft accent tint behind active icons, and accent switches, checks
 /// and slider fills. Everything that is off stays neutral. Other hues are functional status
 /// (running / online / offline) and the colour-temperature hints.
 private enum Palette {
+    /// Group cards: solid white on the light grey panel; a step lighter than the panel in dark mode.
+    static let card = Color.adaptive(light: 0xFFFFFF, dark: 0x2C2C2E)
+    /// The tab bar's track, and its selected tab.
+    static let tabTrack = Color.adaptive(light: 0xE6E6EA, dark: 0x2C2C2E)
+    static let tabSelected = Color.adaptive(light: 0xFFFFFF, dark: 0x48484A)
     /// Resting card and tile fill.
     static let tile = Color.primary.opacity(0.06)
     /// Pressed tile overlay (tile + this ≈ 0.10).
@@ -146,7 +89,7 @@ private enum Palette {
     static let online = Color.green
 }
 
-/// A group's card: a flat light white (or dark) layer on the panel's material; no border. Controls
+/// A group's card: solid white (dark grey in dark mode) on the panel's solid grey; no border. Controls
 /// are flat too. Inside a joined group the group is the card, so its
 /// rows draw none of their own.
 private struct TileBackground: ViewModifier {
@@ -161,15 +104,25 @@ private struct TileBackground: ViewModifier {
     }
 }
 
-/// The background of groups and the selected tab: a flat light white layer on the panel's
-/// material (a dark one in dark mode).
+/// The background of groups: a solid card colour, no blur or translucency.
 private struct GroupBackground: View {
     let cornerRadius: CGFloat
-    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .fill(colorScheme == .dark ? Color.black.opacity(0.2) : Color.white.opacity(0.6))
+            .fill(Palette.card)
+    }
+}
+
+extension Color {
+    /// A solid colour that follows the appearance: `light` in light mode, `dark` in dark mode.
+    static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let hex = isDark ? dark : light
+            return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
+                           blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        })
     }
 }
 
@@ -232,16 +185,27 @@ private struct IconSquare: View {
 private struct GroupSection<Content: View>: View {
     let title: String
     var joined = false
+    /// A small control at the right end of the header, such as a display's edit button.
+    var accessory: AnyView?
     @ViewBuilder let content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title.uppercased())
-                .font(.system(size: 11, weight: .semibold))
-                .tracking(0.6)
-                .foregroundStyle(Palette.secondaryText)
-                .padding(.horizontal, 4)
-                .accessibilityAddTraits(.isHeader)
+            HStack(spacing: 6) {
+                Text(title.uppercased())
+                    .font(.system(size: 11, weight: .semibold))
+                    .tracking(0.6)
+                    .foregroundStyle(Palette.secondaryText)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .accessibilityAddTraits(.isHeader)
+                if let accessory {
+                    Spacer(minLength: 4)
+                    accessory
+                }
+            }
+            .padding(.horizontal, 4)
+            .frame(minHeight: 14)
             if joined {
                 VStack(spacing: 0) {
                     Group(subviews: content) { rows in
@@ -273,6 +237,21 @@ private struct NoteText: View {
     }
 }
 
+/// The label in front of every slider: what it sets, at a fixed width so the sliders line up.
+/// 100 pt on its own; 54 pt when an icon button comes first.
+private struct SliderLabel: View {
+    let text: String
+    var width: CGFloat = 100
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 13))
+            .lineLimit(1)
+            .truncationMode(.middle)
+            .frame(width: width, alignment: .leading)
+    }
+}
+
 /// The value readout at the end of a slider.
 private struct Readout: View {
     let text: String
@@ -287,43 +266,48 @@ private struct Readout: View {
     }
 }
 
-/// A 28 pt tall slider: rounded track, neutral fill, drag or click anywhere along it.
-private struct ThickSlider: View {
+/// A thin slider with a round knob, like System Settings: a 6 pt track with an accent fill, or a
+/// gradient for colour temperature. 28 pt tall to grab; drag or click anywhere along it.
+private struct PanelSlider: View {
     @Binding var value: Double
     let range: ClosedRange<Double>
     let label: String
     let valueText: String
-    var symbol: String?
-    /// When set, the track shows this gradient and a knob marks the value, in place of a fill.
+    /// When set, the track shows this gradient in place of the accent fill.
     var gradient: [Color]?
     @Environment(\.isEnabled) private var isEnabled
+
+    private static let trackHeight: CGFloat = 6
+    private static let knob: CGFloat = 18
 
     var body: some View {
         GeometryReader { proxy in
             let width = proxy.size.width
             let fraction = Self.fraction(of: value, in: range)
-            if let gradient {
-                GradientTrack(colors: gradient, fraction: fraction, width: width)
-                    .contentShape(.capsule)
-                    .gesture(dragGesture(width: width))
-            } else {
+            let travel = max(width - Self.knob, 0)
             ZStack(alignment: .leading) {
-                Rectangle()
-                    .fill(Palette.track)
-                Rectangle()
-                    .fill(Palette.fill)
-                    .frame(width: width * fraction)
-                if let symbol {
-                    Image(systemName: symbol)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(width * fraction > 30 ? Palette.inverse : Palette.secondaryText)
-                        .padding(.leading, 10)
+                if let gradient {
+                    Capsule()
+                        .fill(LinearGradient(colors: gradient, startPoint: .leading, endPoint: .trailing))
+                        .frame(height: Self.trackHeight)
+                } else {
+                    Capsule()
+                        .fill(Palette.track)
+                        .frame(height: Self.trackHeight)
+                    Capsule()
+                        .fill(Palette.fill)
+                        .frame(width: Self.knob / 2 + travel * fraction, height: Self.trackHeight)
                 }
+                Circle()
+                    .fill(Color.white)
+                    .frame(width: Self.knob, height: Self.knob)
+                    .overlay(Circle().strokeBorder(Color.black.opacity(0.12), lineWidth: 0.5))
+                    .shadow(color: .black.opacity(0.2), radius: 1.5, y: 1)
+                    .offset(x: travel * fraction)
             }
-            .clipShape(.capsule)
-            .contentShape(.capsule)
+            .frame(width: width, height: proxy.size.height)
+            .contentShape(.rect)
             .gesture(dragGesture(width: width))
-            }
         }
         .frame(height: 28)
         .opacity(isEnabled ? 1 : 0.45)
@@ -342,11 +326,14 @@ private struct ThickSlider: View {
         }
     }
 
+    /// Maps the pointer to the knob's centre, which travels from knob/2 to width − knob/2, so
+    /// the knob stays under the pointer and a click on the knob doesn't move it.
     private func dragGesture(width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0)
             .onChanged { drag in
                 guard isEnabled, width > 0 else { return }
-                let fraction = min(max(drag.location.x / width, 0), 1)
+                let travel = max(width - Self.knob, 1)
+                let fraction = min(max((drag.location.x - Self.knob / 2) / travel, 0), 1)
                 value = range.lowerBound + fraction * (range.upperBound - range.lowerBound)
             }
     }
@@ -358,27 +345,6 @@ private struct ThickSlider: View {
     }
 }
 
-/// A capsule filled with a gradient, with a white knob at the value.
-private struct GradientTrack: View {
-    let colors: [Color]
-    let fraction: Double
-    let width: CGFloat
-
-    var body: some View {
-        let knob: CGFloat = 24
-        ZStack(alignment: .leading) {
-            Capsule()
-                .fill(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing))
-                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.08), lineWidth: 0.5))
-            Circle()
-                .fill(Color.white)
-                .frame(width: knob, height: knob)
-                .shadow(color: .black.opacity(0.25), radius: 2, y: 1)
-                .offset(x: 2 + (width - knob - 4) * fraction)
-        }
-    }
-}
-
 /// Warm (yellow) through white to cool (blue), left to right, for colour temperature.
 private let temperatureColors: [Color] = [
     Color(red: 1.00, green: 0.73, blue: 0.33),
@@ -386,23 +352,18 @@ private let temperatureColors: [Color] = [
     Color(red: 0.62, green: 0.80, blue: 1.00),
 ]
 
-/// A slider on its own white tile: label, thick slider, readout (the Home layout).
+/// A slider on its own white tile: label, slider, readout (the Home layout).
 private struct SliderTile: View {
     let label: String
     @Binding var value: Double
     let range: ClosedRange<Double>
     let readout: String
-    var symbol: String?
     var gradient: [Color]?
 
     var body: some View {
         HStack(spacing: 10) {
-            Text(label)
-                .font(.system(size: 13))
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .frame(width: 100, alignment: .leading)
-            ThickSlider(value: $value, range: range, label: label, valueText: readout, symbol: symbol,
+            SliderLabel(text: label)
+            PanelSlider(value: $value, range: range, label: label, valueText: readout,
                         gradient: gradient)
             Readout(text: readout)
         }
@@ -432,40 +393,15 @@ private struct HeaderView: View {
         @Bindable var redirect = redirect
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                // Opens Settings (also ⌘,).
-                Button {
-                    model.showSettings(model.settingsSection)
-                } label: {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.system(size: 17, weight: .medium))
-                        .foregroundStyle(Color.primary)
-                        .frame(width: 34, height: 34)
-                        .background(Palette.iconSquare, in: .rect(cornerRadius: 10, style: .continuous))
-                        .contentShape(.rect(cornerRadius: 10))
-                }
-                .buttonStyle(PressableStyle())
-                .help("Settings… (⌘,)")
-                .accessibilityLabel("Settings")
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("DeskHub")
-                        .font(.system(size: 16, weight: .semibold))
-                    HStack(spacing: 6) {
-                        Circle()
-                            .fill(redirect.isRunning ? Palette.online : Palette.radioBorder)
-                            .frame(width: 7, height: 7)
-                        Text(redirect.statusText)
-                            .font(.system(size: 12))
-                            .foregroundStyle(Palette.secondaryText)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(redirect.isRunning ? "Running, \(redirect.statusText)" : redirect.statusText)
-                }
+                Text("DeskHub")
+                    .font(.system(size: 16, weight: .semibold))
                 Spacer(minLength: 8)
-                Toggle("Redirect", isOn: $redirect.enabled)
-                    .toggleStyle(NeutralSwitchStyle())
-                    .labelsHidden()
+                PlainIconButton(symbol: "gearshape", label: "Settings", help: "Settings… (⌘,)") {
+                    model.showSettings(model.settingsSection)
+                }
+                PlainIconButton(symbol: "power", label: "Quit DeskHub", help: "Quit DeskHub (⌘Q)") {
+                    NSApp.terminate(nil)
+                }
             }
             if redirect.permissionDenied {
                 HStack(spacing: 8) {
@@ -488,44 +424,95 @@ private struct HeaderView: View {
     }
 }
 
-/// The tabs as a flat segmented control: a faint grey track, the selected tab a pill in the
-/// section cards' colour, which slides sideways to the new one.
+/// A round, flat icon button for the header: no fill at rest, a soft one under the pointer.
+private struct PlainIconButton: View {
+    let symbol: String
+    let label: String
+    let help: String
+    let action: () -> Void
+    @State private var isHovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(isHovered ? Color.primary : Palette.secondaryText)
+                .frame(width: 30, height: 30)
+                .background(isHovered ? Palette.tile : Color.clear, in: .circle)
+                .contentShape(.circle)
+        }
+        .buttonStyle(PressableStyle())
+        .onHover { isHovered = $0 }
+        .help(help)
+        .accessibilityLabel(label)
+    }
+}
+
+/// The tabs as a flat segmented control: a solid grey track, the selected tab a white pill
+/// (lighter grey in dark mode), which slides sideways to the new one. Each tab is as wide as
+/// its label plus an equal share of the room left, so a long label like "Light Bar" isn't
+/// squeezed to the width of "PCs".
 private struct TabBar: View {
     let model: AppViewModel
     let select: (PanelTab) -> Void
     /// The tab the pill sits under; follows model.tab with its own sideways animation.
     @State private var lensTab: PanelTab?
+    /// Where each tab was laid out, in the bar's own coordinates.
+    @State private var frames: [PanelTab: CGRect] = [:]
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.colorScheme) private var colorScheme
-
-    private static let spacing: CGFloat = 2
 
     var body: some View {
-        HStack(spacing: Self.spacing) {
+        TabsLayout(spacing: 2) {
             ForEach(PanelTab.allCases) { tab in
                 TabButton(tab: tab, isSelected: model.tab == tab) { select(tab) }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.space)) } action: {
+                        frames[tab] = $0
+                    }
             }
         }
-        // The pill moves by its x offset only, so it never travels up or down.
-        .background(alignment: .leading) {
-            GeometryReader { proxy in
-                let tabs = PanelTab.allCases
-                let count = CGFloat(tabs.count)
-                let width = (proxy.size.width - Self.spacing * (count - 1)) / count
-                let index = CGFloat(tabs.firstIndex(of: lensTab ?? model.tab) ?? 0)
-                GroupBackground(cornerRadius: 8)
-                    .frame(width: width, height: proxy.size.height)
-                    .offset(x: index * (width + Self.spacing))
+        .coordinateSpace(.named(Self.space))
+        .background(alignment: .topLeading) {
+            if let frame = frames[lensTab ?? model.tab] {
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Palette.tabSelected)
+                    .frame(width: frame.width, height: frame.height)
+                    .offset(x: frame.minX, y: frame.minY)
             }
         }
         .padding(2)
-        .background(colorScheme == .dark ? Color.white.opacity(0.08) : Color.black.opacity(0.06),
-                    in: .rect(cornerRadius: 10, style: .continuous))
+        .background(Palette.tabTrack, in: .rect(cornerRadius: 10, style: .continuous))
         .padding(.horizontal, 14)
         .onChange(of: model.tab) { _, tab in
             withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82)) {
                 lensTab = tab
             }
+        }
+    }
+
+    private static let space = "tabs"
+}
+
+/// Lays the tabs out in a row: each gets its ideal width, then the room left over is shared
+/// equally, so every gap around a label is the same.
+private struct TabsLayout: Layout {
+    let spacing: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let ideals = subviews.map { $0.sizeThatFits(.unspecified) }
+        let natural = ideals.reduce(0) { $0 + $1.width } + spacing * CGFloat(max(subviews.count - 1, 0))
+        return CGSize(width: proposal.width ?? natural, height: ideals.map(\.height).max() ?? 0)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let ideals = subviews.map { $0.sizeThatFits(.unspecified).width }
+        let used = ideals.reduce(0, +) + spacing * CGFloat(subviews.count - 1)
+        let extra = (bounds.width - used) / CGFloat(subviews.count)
+        var x = bounds.minX
+        for (subview, ideal) in zip(subviews, ideals) {
+            let width = max(ideal + extra, 0)
+            subview.place(at: CGPoint(x: x, y: bounds.minY), proposal: ProposedViewSize(width: width, height: bounds.height))
+            x += width + spacing
         }
     }
 }
@@ -537,10 +524,17 @@ private struct TabButton: View {
 
     var body: some View {
         Button(action: action) {
+            // Sized for the bold label either way, so selecting a tab doesn't shift the others.
             Text(tab.title)
-                .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? Color.primary : Palette.secondaryText)
+                .font(.system(size: 12, weight: .semibold))
+                .hidden()
+                .overlay {
+                    Text(tab.title)
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                        .foregroundStyle(isSelected ? Color.primary : Palette.secondaryText)
+                }
                 .lineLimit(1)
+                .padding(.horizontal, 6)
                 .frame(maxWidth: .infinity, minHeight: 34)
                 .contentShape(.rect)
         }
@@ -572,7 +566,6 @@ private struct TabContent: View {
             case .pcs:
                 PCsGroup(model: model, pcs: model.pcs)
             }
-            PanelFooter(model: model)
         }
     }
 }
@@ -647,28 +640,7 @@ private struct NeutralSwitchStyle: ToggleStyle {
     }
 }
 
-/// A drawn radio check inside a tile.
-private struct CheckIndicator: View {
-    let isOn: Bool
-
-    var body: some View {
-        Circle()
-            .strokeBorder(isOn ? Color.clear : Palette.radioBorder, lineWidth: 1.5)
-            .background(isOn ? Palette.active : Color.clear, in: .circle)
-            .overlay {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundStyle(Palette.inverse)
-                    .opacity(isOn ? 1 : 0)
-            }
-            .frame(width: 20, height: 20)
-            .accessibilityHidden(true)
-    }
-}
-
-/// AUDIO: the redirect switch and the default speaker's volume.
-/// AUDIO: the default output's volume. The redirect switch is in the header; the rest of
-/// redirect is on the Sound tab.
+/// AUDIO: the default output's volume. Redirect, its switch included, is on the Sound tab.
 private struct AudioGroup: View {
     let sound: SoundViewModel
 
@@ -700,13 +672,9 @@ private struct VolumeTile: View {
                     .buttonStyle(PressableStyle())
                     .accessibilityLabel(row.isMuted ? "Unmute" : "Mute")
                 }
-                Text("Volume")
-                    .font(.system(size: 13))
-                    .lineLimit(1)
-                    .frame(width: row.hasMute ? 54 : 100, alignment: .leading)
-                ThickSlider(value: $row.volume, range: 0...1, label: "Volume",
-                            valueText: percentText(row.volume),
-                            symbol: row.hasMute ? nil : "speaker.wave.2.fill")
+                SliderLabel(text: "Volume", width: row.hasMute ? 54 : 100)
+                PanelSlider(value: $row.volume, range: 0...1, label: "Volume",
+                            valueText: percentText(row.volume))
                     .opacity(row.isMuted ? 0.55 : 1)
                 Readout(text: row.isMuted ? "Muted" : percentText(row.volume))
             }
@@ -744,7 +712,7 @@ private struct ScreenBrightnessTile: View {
         @Bindable var row = row
         if row.control == .brightness || row.control == .brightnessAndInputs {
             SliderTile(label: row.name, value: $row.brightness, range: 0...1,
-                       readout: percentText(row.brightness), symbol: "sun.max.fill")
+                       readout: percentText(row.brightness))
         }
     }
 }
@@ -800,7 +768,7 @@ private struct LampBrightnessTile: View {
     var body: some View {
         @Bindable var lightBar = lightBar
         SliderTile(label: "Brightness", value: $lightBar.brightness, range: LightBarModel.brightnessRange,
-                   readout: "\(Int(lightBar.brightness))%", symbol: "sun.max.fill")
+                   readout: "\(Int(lightBar.brightness))%")
             .disabled(lightBar.isAutoLight)
     }
 }
@@ -867,8 +835,35 @@ private struct RedirectGroup: View {
     let redirect: RedirectViewModel
 
     var body: some View {
+        @Bindable var redirect = redirect
         GroupSection(title: "Redirect") {
             VStack(spacing: 0) {
+                // The on/off switch for redirect lives here, not in the panel's header.
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Redirect")
+                            .font(.system(size: 13, weight: .semibold))
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(redirect.isRunning ? Palette.online : Palette.radioBorder)
+                                .frame(width: 7, height: 7)
+                            Text(redirect.statusText)
+                                .font(.system(size: 12))
+                                .foregroundStyle(Palette.secondaryText)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel(redirect.isRunning ? "Running, \(redirect.statusText)" : redirect.statusText)
+                    }
+                    Spacer(minLength: 8)
+                    Toggle("Redirect", isOn: $redirect.enabled)
+                        .toggleStyle(NeutralSwitchStyle())
+                        .labelsHidden()
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 52)
+                Divider().padding(.leading, 12)
                 MeterView(meter: redirect.meter)
                     .padding(12)
                 Divider().padding(.leading, 12)
@@ -897,8 +892,8 @@ private struct RedirectControls: View {
                 GridRow {
                     ControlLabel(text: "Gain")
                     HStack(spacing: 8) {
-                        ThickSlider(value: $redirect.gainDB, range: RedirectViewModel.gainRange, label: "Gain",
-                                    valueText: decibelText(redirect.gainDB), symbol: "plus.circle.fill")
+                        PanelSlider(value: $redirect.gainDB, range: RedirectViewModel.gainRange, label: "Gain",
+                                    valueText: decibelText(redirect.gainDB))
                         Readout(text: decibelText(redirect.gainDB))
                     }
                 }
@@ -1150,7 +1145,8 @@ private struct AudioVolumeControls: View {
                 .accessibilityAddTraits(.isToggle)
             }
             if row.hasVolume {
-                ThickSlider(value: $row.volume, range: 0...1, label: "\(row.name) volume",
+                SliderLabel(text: "Volume", width: row.hasMute ? 54 : 100)
+                PanelSlider(value: $row.volume, range: 0...1, label: "\(row.name) volume",
                             valueText: percentText(row.volume))
                 Readout(text: percentText(row.volume))
             } else {
@@ -1170,56 +1166,63 @@ private struct AudioVolumeControls: View {
 
 // MARK: - Displays tab
 
+/// One section per display, headed by its name, so the name isn't repeated inside the card.
 private struct DisplaysGroup: View {
     let model: AppViewModel
     let displays: [DisplayRowViewModel]
 
     var body: some View {
-        GroupSection(title: "Displays") {
-            if displays.isEmpty {
+        if displays.isEmpty {
+            GroupSection(title: "Displays") {
                 NoteText(text: "No displays")
                     .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                     .padding(.horizontal, 12)
                     .tile()
             }
-            ForEach(displays) { row in
-                DisplayCard(model: model, row: row)
+        }
+        ForEach(displays) { row in
+            GroupSection(title: row.name, accessory: editButton(for: row)) {
+                DisplayCard(row: row)
             }
         }
     }
+
+    /// A small pencil at the right of a DDC monitor's header: opens Settings to rename or hide
+    /// its inputs.
+    private func editButton(for row: DisplayRowViewModel) -> AnyView? {
+        guard row.control == .brightnessAndInputs && !row.allInputs.isEmpty else { return nil }
+        return AnyView(
+            Button {
+                model.showSettings(.displays)
+            } label: {
+                Image(systemName: "pencil")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Palette.secondaryText)
+                    .frame(width: 20, height: 14)
+                    .contentShape(.rect)
+            }
+            .buttonStyle(PressableStyle())
+            .help("Rename or hide this monitor's inputs")
+            .accessibilityLabel("Edit \(row.name) inputs")
+            .accessibilityHint("Opens DeskHub Settings to rename or hide this monitor's inputs")
+        )
+    }
 }
 
+/// A display's controls: brightness, and for a DDC monitor its input buttons.
 private struct DisplayCard: View {
-    let model: AppViewModel
     let row: DisplayRowViewModel
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 10) {
-                IconSquare(symbol: "display", isActive: false)
-                Text(row.name)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Spacer(minLength: 4)
-                if row.control == .probing {
-                    ProgressView()
-                        .controlSize(.small)
-                        .accessibilityLabel("Checking display")
-                }
-                if row.control == .brightnessAndInputs && !row.allInputs.isEmpty {
-                    Button {
-                        model.showSettings(.displays)
-                    } label: {
-                        Label("Edit Inputs…", systemImage: "pencil")
-                    }
-                    .buttonStyle(PillButtonStyle())
-                    .accessibilityHint("Opens DeskHub Settings to rename or hide this monitor's inputs")
-                }
-            }
             switch row.control {
             case .probing:
-                EmptyView()
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    NoteText(text: "Checking display…")
+                }
+                .frame(minHeight: 28)
             case .brightness:
                 DisplayBrightnessSlider(row: row)
             case .brightnessAndInputs:
@@ -1227,9 +1230,11 @@ private struct DisplayCard: View {
                 DisplayInputButtons(row: row)
             case .unsupported:
                 NoteText(text: "Not controllable")
+                    .frame(minHeight: 28)
             }
         }
         .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .tile()
     }
 }
@@ -1239,9 +1244,10 @@ private struct DisplayBrightnessSlider: View {
 
     var body: some View {
         @Bindable var row = row
-        HStack(spacing: 8) {
-            ThickSlider(value: $row.brightness, range: 0...1, label: "\(row.name) brightness",
-                        valueText: percentText(row.brightness), symbol: "sun.max.fill")
+        HStack(spacing: 10) {
+            SliderLabel(text: "Brightness")
+            PanelSlider(value: $row.brightness, range: 0...1, label: "\(row.name) brightness",
+                        valueText: percentText(row.brightness))
             Readout(text: percentText(row.brightness))
         }
     }
@@ -1250,13 +1256,13 @@ private struct DisplayBrightnessSlider: View {
 private struct DisplayInputButtons: View {
     let row: DisplayRowViewModel
 
-    private static let columns = [GridItem(.flexible(), spacing: 8), GridItem(.flexible(), spacing: 8)]
+    private static let columns = [GridItem(.flexible(), spacing: 6), GridItem(.flexible(), spacing: 6)]
 
     var body: some View {
         if row.inputs.isEmpty {
             NoteText(text: "All inputs hidden")
         }
-        LazyVGrid(columns: Self.columns, spacing: 8) {
+        LazyVGrid(columns: Self.columns, spacing: 6) {
             ForEach(row.inputs) { input in
                 DisplayInputButton(row: row, input: input, isSelected: row.selectedInput == input.value)
             }
@@ -1270,22 +1276,21 @@ private struct DisplayInputButton: View {
     let isSelected: Bool
 
     var body: some View {
+        // A plain chip: the selected input gets a light accent tint and accent text.
         Button {
             row.select(input)
         } label: {
-            HStack(spacing: 8) {
-                CheckIndicator(isOn: isSelected)
-                Text(input.name)
-                    .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10)
-            .frame(maxWidth: .infinity, minHeight: 40)
-            .background(isSelected ? Palette.selectedTab : Palette.tile,
-                        in: .rect(cornerRadius: 10, style: .continuous))
-            .contentShape(.rect(cornerRadius: 10))
+            Text(input.name)
+                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                .foregroundStyle(isSelected ? Palette.active : Color.primary)
+                .lineLimit(1)
+                // Long names like "USB-C / DP 1" shrink a little before they cut off.
+                .minimumScaleFactor(0.85)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, minHeight: 32)
+                .background(isSelected ? Palette.activeSquare : Palette.tile,
+                            in: .rect(cornerRadius: 8, style: .continuous))
+                .contentShape(.rect(cornerRadius: 8))
         }
         .buttonStyle(PressableStyle())
         .accessibilityLabel(input.name)
@@ -1308,14 +1313,21 @@ private struct LightBarTab: View {
         LampHeader(lightBar: lightBar)
         Group {
             VStack(spacing: 8) {
-                ThickSlider(value: $lightBar.brightness, range: LightBarModel.brightnessRange,
-                            label: "Light bar brightness", valueText: "\(Int(lightBar.brightness))%",
-                            symbol: "sun.max.fill")
-                    .disabled(lightBar.isAutoLight)
-                ThickSlider(value: $lightBar.temperature, range: LightBarModel.temperatureRange,
-                            label: "Light bar colour temperature",
-                            valueText: "\(Int(lightBar.temperature)) kelvin", gradient: temperatureColors)
-                    .disabled(lightBar.autoTemperature.isControllingTemperature)
+                HStack(spacing: 10) {
+                    SliderLabel(text: "Brightness")
+                    PanelSlider(value: $lightBar.brightness, range: LightBarModel.brightnessRange,
+                                label: "Light bar brightness", valueText: "\(Int(lightBar.brightness))%")
+                    Readout(text: "\(Int(lightBar.brightness))%")
+                }
+                .disabled(lightBar.isAutoLight)
+                HStack(spacing: 10) {
+                    SliderLabel(text: "Colour")
+                    PanelSlider(value: $lightBar.temperature, range: LightBarModel.temperatureRange,
+                                label: "Light bar colour temperature",
+                                valueText: "\(Int(lightBar.temperature)) kelvin", gradient: temperatureColors)
+                    Readout(text: "\(Int(lightBar.temperature)) K")
+                }
+                .disabled(lightBar.autoTemperature.isControllingTemperature)
             }
             LampToggleGrid(lightBar: lightBar, hue: hue)
             LampMenuRows(model: model, lightBar: lightBar)
