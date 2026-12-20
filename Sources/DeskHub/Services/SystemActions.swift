@@ -32,4 +32,11 @@ enum SystemActions {
             NSWorkspace.shared.open(url)
         }
     }
+
+    /// Opens System Settings at Privacy & Security > Screen & System Audio Recording.
+    static func openAudioCapturePrivacySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
 }

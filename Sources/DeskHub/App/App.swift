@@ -26,7 +26,8 @@ enum Main {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settings = Settings()
     private lazy var redirector = Redirector(settings: settings)
-    private lazy var appModel = AppViewModel(settings: settings, redirector: redirector)
+    private lazy var appVolumes = AppVolumeEngine(settings: settings)
+    private lazy var appModel = AppViewModel(settings: settings, redirector: redirector, appVolumeService: appVolumes)
     private var statusController: StatusController?
     private lazy var settingsWindow = SettingsWindowController(model: appModel)
     private var tickTimer: Timer?
@@ -61,6 +62,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         appModel.sound.startWatchingDevices()
+        appVolumes.start()
         AudioSystem.onDevicesChanged { [weak self] in
             MainActor.assumeIsolated { self?.devicesChanged() }
         }
@@ -70,7 +72,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forName: NSWorkspace.didWakeNotification, object: nil, queue: nil
         ) { [weak self] _ in
             MainThread.run {
-                MainThread.run(after: 2) { self?.redirector.reconcile(forceRestart: true) }
+                MainThread.run(after: 2) {
+                    self?.redirector.reconcile(forceRestart: true)
+                    self?.appVolumes.reconcile(forceRebuild: true)
+                }
             }
         }
 
@@ -107,6 +112,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         redirector.stop()
+        appVolumes.teardown()
         // Gives the keyboards their brightness keys back.
         brightnessKeys.stop()
     }
@@ -220,6 +226,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func tick() {
         redirector.tick()
+        appVolumes.tick()
+        if Log.enabled, appVolumes.isRunning {
+            let levels = appVolumes.levels.snapshot()
+            Log.write(String(format: "apps in %.4f rms  out %.4f rms", levels.inputRMS, levels.outputRMS))
+        }
         guard Log.enabled, redirector.isRunning else { return }
         let levels = redirector.levels.snapshot()
         func dB(_ linear: Double) -> String {

@@ -373,12 +373,6 @@ private func percentText(_ fraction: Double) -> String {
     "\(Int((fraction * 100).rounded()))%"
 }
 
-/// "−12 dB" with a real minus sign.
-private func decibelText(_ value: Double) -> String {
-    let rounded = Int(value.rounded())
-    return rounded < 0 ? "\u{2212}\(-rounded) dB" : "\(rounded) dB"
-}
-
 // MARK: - Header and tabs
 
 private struct HeaderView: View {
@@ -559,7 +553,7 @@ private struct TabContent: View {
             case .sound:
                 AudioDevicePicker(model: model, title: "Output", rows: model.sound.outputs, showsAutoSwitch: true)
                 AudioDevicePicker(model: model, title: "Input", rows: model.sound.inputs)
-                RedirectGroup(model: model, redirect: model.redirect)
+                AppVolumesGroup(appVolumes: model.appVolumes)
             case .displays:
                 DisplaysGroup(model: model, displays: model.displays.displays)
             case .lightBar:
@@ -640,7 +634,7 @@ private struct NeutralSwitchStyle: ToggleStyle {
     }
 }
 
-/// AUDIO: the default output's volume. Redirect, its switch included, is on the Sound tab.
+/// AUDIO: the default output's volume. The redirect is switched and set up in Settings → Redirect.
 private struct AudioGroup: View {
     let sound: SoundViewModel
 
@@ -822,50 +816,6 @@ private func pcStatusText(_ status: PCStatus) -> String {
     }
 }
 
-// MARK: - Redirect tab
-
-/// The Sound tab's redirect card, kept short: its status (with the route) beside the switch,
-/// and the gain. Devices, sample rate and ceiling are set in Settings → Redirect.
-private struct RedirectGroup: View {
-    let model: AppViewModel
-    let redirect: RedirectViewModel
-
-    var body: some View {
-        @Bindable var redirect = redirect
-        GroupSection(title: "Redirect") {
-            VStack(spacing: 0) {
-                // One line: a status dot and the redirect's state (its route while running), then the switch.
-                HStack(spacing: 8) {
-                    Circle()
-                        .fill(redirect.isRunning ? Palette.online : Palette.radioBorder)
-                        .frame(width: 8, height: 8)
-                        .accessibilityHidden(true)
-                    Text(redirect.statusText)
-                        .font(.system(size: 13, weight: .medium))
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .accessibilityLabel(redirect.isRunning ? "Running, \(redirect.statusText)" : redirect.statusText)
-                    Spacer(minLength: 8)
-                    Toggle("Redirect", isOn: $redirect.enabled)
-                        .toggleStyle(NeutralSwitchStyle())
-                        .labelsHidden()
-                }
-                .padding(.horizontal, 12)
-                .frame(minHeight: 44)
-                Divider().padding(.leading, 12)
-                HStack(spacing: 10) {
-                    SliderLabel(text: "Gain", width: 28)
-                    PanelSlider(value: $redirect.gainDB, range: RedirectViewModel.gainRange, label: "Gain",
-                                valueText: decibelText(redirect.gainDB))
-                    Readout(text: decibelText(redirect.gainDB))
-                }
-                .padding(12)
-            }
-            .tile()
-        }
-    }
-}
-
 // MARK: - Sound tab
 
 /// One direction of the Sound tab: a pop-up of devices that sets the system default, the
@@ -937,6 +887,75 @@ private struct AudioDevicePicker: View {
             .padding(12)
             .tile()
         }
+    }
+}
+
+/// APPS: a volume slider for each app playing sound (or set below full volume), relative to
+/// the output's volume.
+private struct AppVolumesGroup: View {
+    let appVolumes: AppVolumesViewModel
+
+    var body: some View {
+        GroupSection(title: "Apps", joined: true) {
+            if appVolumes.access == .denied {
+                HStack(spacing: 8) {
+                    NoteText(text: "Needs audio recording access.")
+                    Spacer(minLength: 4)
+                    Button("Open Settings…") { appVolumes.openPrivacySettings() }
+                        .buttonStyle(PillButtonStyle())
+                }
+                .padding(.horizontal, 12)
+                .frame(minHeight: 44)
+            }
+            if appVolumes.rows.isEmpty {
+                NoteText(text: "No apps are playing sound")
+                    .padding(.horizontal, 12)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            }
+            ForEach(appVolumes.rows) { row in
+                AppVolumeTile(row: row)
+            }
+        }
+    }
+}
+
+private struct AppVolumeTile: View {
+    let row: AppVolumeRowViewModel
+
+    var body: some View {
+        @Bindable var row = row
+        // Spaced like the device volume rows above, so the sliders line up.
+        HStack(spacing: 8) {
+            AppIcon(bundleURL: row.bundleURL)
+            SliderLabel(text: row.name, width: 100 - RowIcon.width - 8)
+            PanelSlider(value: $row.volume, range: 0...1, label: "\(row.name) volume",
+                        valueText: percentText(row.volume))
+            Readout(text: percentText(row.volume))
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 44)
+        .tile()
+    }
+}
+
+/// An app's icon at row-icon size.
+private struct AppIcon: View {
+    let bundleURL: URL?
+
+    var body: some View {
+        Group {
+            if let bundleURL {
+                Image(nsImage: NSWorkspace.shared.icon(forFile: bundleURL.path))
+                    .resizable()
+            } else {
+                Image(systemName: "app")
+                    .font(.system(size: 15, weight: .medium))
+                    .foregroundStyle(Palette.iconInk)
+            }
+        }
+        .frame(width: 20, height: 20)
+        .frame(width: RowIcon.width, height: 28)
+        .accessibilityHidden(true)
     }
 }
 

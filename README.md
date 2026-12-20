@@ -14,7 +14,7 @@ macOS 26 or later.
 | Tab | Controls |
 | --- | --- |
 | **Home** | The everyday controls in one place, grouped by Audio, Screen, Light and PC: speaker volume and mute, monitor brightness, lamp, and Wake buttons. |
-| **Sound** | Output and input pop-ups that set the Mac's defaults, with volume and mute, and the current format and auto switch at a glance; and the redirect's on/off switch and status, and gain. Sample rate, bit depth and auto switch (to an output such as Bluetooth earbuds when it connects, and back when it leaves) are set in Settings → Sound; the redirect's devices, sample rate, gain and ceiling in Settings → Redirect. |
+| **Sound** | Output and input pop-ups that set the Mac's defaults, with volume and mute, and the current format and auto switch at a glance; then a volume slider for each app playing sound. Sample rate, bit depth and auto switch (to an output such as Bluetooth earbuds when it connects, and back when it leaves) are set in Settings → Sound. |
 | **Displays** | Brightness for Apple displays (Studio Display) and for monitors that speak DDC/CI, and input buttons for DDC monitors. |
 | **Light Bar** | The BenQ iScreenBar: power, brightness and colour; switches for auto light, follow display, auto colour, sleep sync, auto tone, Hue sync, presence and video mode; and the preset. Presence, ambient light, modes and Hue are set in Settings → Light Bar. |
 | **PCs** | Saved PCs with an online/offline dot and a Wake button (Wake-on-LAN); they are added and edited in Settings → PCs. |
@@ -25,8 +25,9 @@ with keyboards that send F14/F15 for brightness (Keychron, Logitech). Needs Acce
 
 Everything that needs typing or setup lives in the **Settings** window (⌘, from the panel):
 
-- **Redirect**: which input plays through which output, sample rate, limiter ceiling. The redirect
-  restarts by itself after unplugging, sleep, or a stalled device.
+- **Redirect**: the on/off switch, which input plays through which output, sample rate, gain,
+  limiter ceiling, and its status. The redirect restarts by itself after unplugging, sleep, or a
+  stalled device.
 - **Displays**: name each monitor input ("Mac", "Switch") and hide the ones you do not use.
 - **Light Bar** (BenQ iScreenBar): power, brightness, colour temperature, auto light, video mode;
   sleep sync and brightness follow with a Studio Display; automatic colour temperature by time of
@@ -57,12 +58,20 @@ On first launch macOS asks for:
 - **Microphone**: macOS guards every audio input behind this permission, including line and
   digital inputs. DeskHub only passes audio from the input you choose to the output you choose.
 - **Local network**: used to send Wake-on-LAN packets and to see which saved PCs are online.
+- **System audio recording** (asked the first time you turn an app down): per-app volume
+  works by capturing that app's sound and playing it back quieter. Nothing is recorded or stored.
 
 ## How it works
 
 - **Redirect** wraps the two devices in a private CoreAudio aggregate device (the output is the
   clock, the input is drift-compensated) and copies input to output in one IO callback, with gain
   and a channel-linked limiter. Nothing is recorded or stored.
+- **Per-app volume** gives each app below 100% a CoreAudio process tap (macOS 14.2 and
+  later) that mutes it at the source, together with its helper processes (browser tabs,
+  Safari's WebKit process). One private aggregate device takes the taps as inputs and plays
+  them to the Mac's output at each app's volume. Apps at 100% are not touched. Audio runs only
+  while a turned-down app is playing, and stops 10 seconds after, so the Mac can still sleep.
+  If DeskHub quits, macOS removes the taps and every app plays as normal.
 - **Apple display brightness** uses the private `DisplayServices` framework, which is the only
   interface a Studio Display offers. Re-test after macOS updates.
 - **DDC/CI** goes through the private `IOAVService` calls of the Apple Silicon display pipeline.
@@ -81,6 +90,8 @@ On first launch macOS asks for:
   sandboxed or distributed through the Mac App Store.
 - The redirect raises the noise floor along with the signal when you add gain; fix a quiet
   source at the source if you can.
+- A turned-down app plays to the Mac's current output, even if it chose another device itself.
+  When it starts playing after a quiet spell, the first fraction of a second can be lost.
 - Avoid running another program that automates the iScreenBar at the same time. DeskHub pauses its
   own lamp automation while iScreen Menu is running.
 

@@ -123,6 +123,12 @@ final class Settings {
         set { defaults.set(newValue, forKey: "fallbackOutputName") }
     }
 
+    /// Per-app volumes (0...1) by bundle ID; apps at full volume are left out.
+    var appVolumes: [String: Double] {
+        get { defaults.dictionary(forKey: "appVolumes") as? [String: Double] ?? [:] }
+        set { defaults.set(newValue, forKey: "appVolumes") }
+    }
+
     /// The panel tab that was open last (a `PanelTab` raw value).
     var panelTab: String? {
         get { defaults.string(forKey: "panelTab") }

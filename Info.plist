@@ -26,6 +26,8 @@
     <true/>
     <key>NSMicrophoneUsageDescription</key>
     <string>DeskHub plays the selected audio input through the selected output.</string>
+    <key>NSAudioCaptureUsageDescription</key>
+    <string>DeskHub sets the volume of each app by playing its sound through DeskHub at the level you choose.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>DeskHub wakes your saved PCs, checks whether they are online, and talks to your Philips Hue bridge on the local network.</string>
     <key>NSBonjourServices</key>

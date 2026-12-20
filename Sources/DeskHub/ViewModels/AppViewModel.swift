@@ -13,6 +13,8 @@ import Observation
 final class AppViewModel: AssignsChanges {
     let redirect: RedirectViewModel
     let sound: SoundViewModel
+    /// Per-app volume, on the Sound tab.
+    let appVolumes: AppVolumesViewModel
     let displays: DisplaysViewModel
     /// The monitor light bar; check `lightBar.isConnected` before showing its controls.
     let lightBar: LightBarModel
@@ -53,6 +55,7 @@ final class AppViewModel: AssignsChanges {
     init(
         settings: Settings,
         redirector: any RedirectControlling,
+        appVolumeService: any AppVolumeService,
         audio: any AudioDeviceService = LiveAudioDeviceService(),
         displayService: any DisplayService = LiveDisplayService(),
         network: any PCNetworkService = LivePCNetworkService(),
@@ -79,6 +82,7 @@ final class AppViewModel: AssignsChanges {
         redirect = RedirectViewModel(
             settings: settings, redirector: redirector, audio: audio, openPrivacySettings: openPrivacySettings)
         sound = SoundViewModel(audio: audio, settings: settings)
+        appVolumes = AppVolumesViewModel(service: appVolumeService, now: now)
         displays = DisplaysViewModel(settings: settings, service: displayService, now: now, runAfter: runAfter)
         pcs = PCsViewModel(settings: settings, network: network, now: now, runAfter: runAfter)
         // The Redirect tab became part of Sound.
@@ -94,6 +98,7 @@ final class AppViewModel: AssignsChanges {
         set {
             storedTab = newValue
             settings.panelTab = newValue.rawValue
+            if newValue == .sound { appVolumes.refresh() }
         }
     }
 
@@ -177,6 +182,8 @@ final class AppViewModel: AssignsChanges {
         redirect.refresh()
         assign(\.storedStartAtLogin, loginItem.isEnabled)
         sound.refresh()
+        // Listing apps reads every audio process; only the Sound tab shows them.
+        if tab == .sound { appVolumes.refresh() }
         displays.refresh()
         lightBar.refresh()
         startLampAutomationIfPossible()

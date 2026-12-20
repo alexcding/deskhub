@@ -299,6 +299,30 @@ enum AudioSystem {
                 [kAudioSubDeviceUIDKey: input.uid, kAudioSubDeviceDriftCompensationKey: 1],
             ],
         ]
+        return makeAggregate(description)
+    }
+
+    /// A private aggregate device that plays to `output` and takes the given process taps as
+    /// its input streams, after any input streams `output` has of its own. Each tap is
+    /// drift-compensated to the output's clock.
+    static func createTapAggregate(output: AudioDevice, tapUIDs: [String]) -> AudioDeviceID? {
+        let description: [String: Any] = [
+            kAudioAggregateDeviceNameKey: "DeskHub App Volume",
+            kAudioAggregateDeviceUIDKey: "\(aggregateUIDPrefix)\(getpid())-\(UUID().uuidString)",
+            kAudioAggregateDeviceIsPrivateKey: 1,
+            kAudioAggregateDeviceIsStackedKey: 0,
+            kAudioAggregateDeviceMainSubDeviceKey: output.uid,
+            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: output.uid]],
+            kAudioAggregateDeviceTapListKey: tapUIDs.map {
+                [kAudioSubTapUIDKey: $0, kAudioSubTapDriftCompensationKey: 1]
+            },
+            kAudioAggregateDeviceTapAutoStartKey: 1,
+        ]
+        return makeAggregate(description)
+    }
+
+    /// Creates the aggregate device and waits (up to 3 s) for its input and output streams.
+    private static func makeAggregate(_ description: [String: Any]) -> AudioDeviceID? {
         var aggregate = AudioDeviceID(0)
         guard AudioHardwareCreateAggregateDevice(description as CFDictionary, &aggregate) == noErr,
               aggregate != 0 else { return nil }
@@ -323,6 +347,28 @@ enum AudioSystem {
         AudioHardwareDestroyAggregateDevice(id)
     }
 
+    /// Tells the device that this IO proc reads only its last `count` input streams, so the
+    /// HAL leaves the others (a sub-device's microphone) closed.
+    static func useOnlyLastInputStreams(_ id: AudioDeviceID, ioProc: AudioDeviceIOProcID, count: Int) {
+        var addr = address(kAudioDevicePropertyIOProcStreamUsage, kAudioObjectPropertyScopeInput)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(id, &addr, 0, nil, &size) == noErr,
+              let flagsOffset = MemoryLayout<AudioHardwareIOProcStreamUsage>.offset(of: \.mStreamIsOn),
+              Int(size) > flagsOffset else { return }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: 8)
+        defer { raw.deallocate() }
+        raw.initializeMemory(as: UInt8.self, repeating: 0, count: Int(size))
+        let usage = raw.assumingMemoryBound(to: AudioHardwareIOProcStreamUsage.self)
+        usage.pointee.mIOProc = unsafeBitCast(ioProc, to: UnsafeMutableRawPointer.self)
+        guard AudioObjectGetPropertyData(id, &addr, 0, nil, &size, raw) == noErr else { return }
+        let streams = Int(usage.pointee.mNumberStreams)
+        let flags = (raw + flagsOffset).assumingMemoryBound(to: UInt32.self)
+        for index in 0..<streams {
+            flags[index] = index >= streams - count ? 1 : 0
+        }
+        AudioObjectSetPropertyData(id, &addr, 0, nil, size, raw)
+    }
+
     // MARK: Change notification
 
     /// Calls `handler` on the main thread when the device's volume or mute changes on one side,
@@ -331,7 +377,7 @@ enum AudioSystem {
     static func observeVolume(
         _ id: AudioDeviceID, input: Bool, _ handler: @escaping @MainActor @Sendable () -> Void
     ) -> AnyObject? {
-        let listener = VolumeListener(id: id, addresses: [
+        let listener = AudioPropertyListener(id: id, addresses: [
             address(virtualMainVolume, scope(input: input)), address(kAudioDevicePropertyMute, scope(input: input)),
         ], handler: handler)
         return listener.isListening ? listener : nil
@@ -339,22 +385,39 @@ enum AudioSystem {
 
     /// Calls `handler` on the main thread whenever a device is added or removed.
     static func onDevicesChanged(_ handler: @escaping @Sendable () -> Void) {
-        var addr = address(kAudioHardwarePropertyDevices)
+        onSystemChange(kAudioHardwarePropertyDevices, handler)
+    }
+
+    /// Calls `handler` on the main thread whenever the system object's property changes.
+    static func onSystemChange(
+        _ selector: AudioObjectPropertySelector, _ handler: @escaping @MainActor @Sendable () -> Void
+    ) {
+        var addr = address(selector)
         AudioObjectAddPropertyListenerBlock(systemObject, &addr, DispatchQueue.global(qos: .utility)) { _, _ in
             MainThread.run { handler() }
         }
     }
+
+    /// Calls `handler` on the main thread when an object's global property changes, for as long
+    /// as the returned object lives; nil if the object doesn't have the property.
+    static func observe(
+        _ id: AudioObjectID, _ selector: AudioObjectPropertySelector,
+        _ handler: @escaping @MainActor @Sendable () -> Void
+    ) -> AnyObject? {
+        let listener = AudioPropertyListener(id: id, addresses: [address(selector)], handler: handler)
+        return listener.isListening ? listener : nil
+    }
 }
 
-/// A CoreAudio property listener on one device, removed when this object goes away.
-private final class VolumeListener: @unchecked Sendable {
-    private let id: AudioDeviceID
+/// CoreAudio property listeners on one object, removed when this object goes away.
+private final class AudioPropertyListener: @unchecked Sendable {
+    private let id: AudioObjectID
     private let addresses: [AudioObjectPropertyAddress]
-    private let queue = DispatchQueue(label: "DeskHub.volume-listener", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "DeskHub.property-listener", qos: .userInitiated)
     private let block: AudioObjectPropertyListenerBlock
     var isListening: Bool { !addresses.isEmpty }
 
-    init(id: AudioDeviceID, addresses: [AudioObjectPropertyAddress],
+    init(id: AudioObjectID, addresses: [AudioObjectPropertyAddress],
          handler: @escaping @MainActor @Sendable () -> Void) {
         self.id = id
         self.block = { _, _ in MainThread.run(handler) }

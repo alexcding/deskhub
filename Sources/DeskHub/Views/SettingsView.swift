@@ -252,6 +252,11 @@ private struct RedirectSettings: View {
         @Bindable var redirect = redirect
         Form {
             Section {
+                Toggle("Redirect", isOn: $redirect.enabled)
+            } footer: {
+                FootnoteText(text: redirect.statusText)
+            }
+            Section {
                 Picker("From", selection: $redirect.inputUID) {
                     ForEach(redirect.inputChoices) { choice in
                         Text(choice.name).tag(choice.id)
