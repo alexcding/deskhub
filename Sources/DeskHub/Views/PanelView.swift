@@ -2,8 +2,9 @@ import AppKit
 import SwiftUI
 
 // The DeskHub panel, shown in the window under the menu bar icon (PanelWindow). Header and
-// tab bar on every tab; the content of the selected tab below. Grouped layout drawn as flat
-// solid cards on a solid grey panel, with small uppercase group headers, neutral colours and the Mac's accent colour.
+// tab bar on every tab; the content of the selected tab below. Grouped layout drawn as
+// see-through cards on menu glass, light or dark, with small uppercase group headers,
+// neutral colours, and the "on" colour (Palette.active) for what is on.
 // Each section and row is its own view so a change (a meter tick, a slider drag) redraws only
 // the view that reads it.
 
@@ -54,39 +55,66 @@ struct PanelView: View {
 
 // MARK: - Style
 
-/// Neutral colours on the panel's solid grey, plus the Mac's accent colour
-/// for things that are on: a soft accent tint behind active icons, and accent switches, checks
-/// and slider fills. Everything that is off stays neutral. Other hues are functional status
-/// (running / online / offline) and the colour-temperature hints.
+/// Neutral colours on the panel's menu glass, and one "on" colour for things that are on:
+/// selected chips, active icons, switches, slider and meter fills. Everything that is off stays
+/// neutral. Other hues are functional status (running / online / offline) and the
+/// colour-temperature hints.
 private enum Palette {
-    /// Group cards: solid white on the light grey panel; a step lighter than the panel in dark mode.
-    static let card = Color.adaptive(light: 0xFFFFFF, dark: 0x2C2C2E)
-    /// The tab bar's track, and its selected tab.
-    static let tabTrack = Color.adaptive(light: 0xE6E6EA, dark: 0x2C2C2E)
-    static let tabSelected = Color.adaptive(light: 0xFFFFFF, dark: 0x48484A)
+    /// Group cards: the same faint light fill as the tab bar's track.
+    static let card = Color.primary.opacity(0.06)
+    /// The tab bar's track.
+    static let tabTrack = Color.primary.opacity(0.06)
+    /// The selected tab's pill, raised as a segmented control's: white with a faint shadow; in
+    /// dark mode a lighter grey, no shadow.
+    static let tabSelected = adaptive(light: .white, dark: NSColor(white: 1, alpha: 0.2))
+    static let tabSelectedShadow = adaptive(light: NSColor(white: 0, alpha: 0.12), dark: .clear)
     /// Resting card and tile fill.
     static let tile = Color.primary.opacity(0.06)
     /// Pressed tile overlay (tile + this ≈ 0.10).
     static let pressed = Color.primary.opacity(0.04)
-    /// "On": checked radios, switch tracks and slider fills.
-    static let active = Color.accentColor
-    /// Active icon square: a soft accent tint under an accent glyph.
-    static let activeSquare = Color.accentColor.opacity(0.16)
+    /// "On": selected chips and active icons. White in dark mode; the accent colour in light
+    /// mode, where white wouldn't show on the light glass.
+    static let active = adaptive(light: .controlAccentColor, dark: .white)
+    /// Text on an `active` chip: black on white; on the accent, white, or black on a light
+    /// accent (yellow, orange, green) that white would be hard to read on.
+    static let onChipText = Color(nsColor: NSColor(name: nil) { appearance in
+        isDark(appearance) || accentIsLight ? .black : .white
+    })
     static let iconInk = Color.secondary
     /// Slider and meter track; and the filled part.
     static let track = Color.primary.opacity(0.10)
-    static let fill = Color.accentColor
-    static let switchOn = Color.accentColor
+    static let fill = active
+    static let switchOn = active
+    /// A switch's knob when on: white on the accent track, dark on the white one.
+    static let switchOnKnob = adaptive(light: .white, dark: NSColor(white: 0.3, alpha: 1))
     static let switchOff = Color.primary.opacity(0.15)
     static let pill = Color.primary.opacity(0.10)
     static let secondaryText = Color.secondary
     static let radioBorder = Color.secondary
     static let online = Color.green
+
+    /// A colour that follows the panel's appearance.
+    private static func adaptive(light: NSColor, dark: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in isDark(appearance) ? dark : light })
+    }
+
+    private static func isDark(_ appearance: NSAppearance) -> Bool {
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+    }
+
+    /// Whether the user's accent colour is light enough that white text on it would be hard to read.
+    private static var accentIsLight: Bool {
+        guard let rgb = NSColor.controlAccentColor.usingColorSpace(.sRGB) else { return false }
+        func linear(_ c: CGFloat) -> CGFloat { c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        let luminance = 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent)
+            + 0.0722 * linear(rgb.blueComponent)
+        return luminance > 0.35
+    }
 }
 
-/// A group's card: solid white (dark grey in dark mode) on the panel's solid grey; no border. Controls
-/// are flat too. Inside a joined group the group is the card, so its
-/// rows draw none of their own.
+/// A group's card: a faint see-through fill (as the tab bar's) on the panel's glass;
+/// no blur, no border.
+/// Inside a joined group the group is the card, so its rows draw none of their own.
 private struct TileBackground: ViewModifier {
     @Environment(\.inJoinedGroup) private var inJoinedGroup
 
@@ -94,30 +122,8 @@ private struct TileBackground: ViewModifier {
         if inJoinedGroup {
             content
         } else {
-            content.background { GroupBackground(cornerRadius: 12) }
+            content.background(Palette.card, in: .rect(cornerRadius: 12, style: .continuous))
         }
-    }
-}
-
-/// The background of groups: a solid card colour, no blur or translucency.
-private struct GroupBackground: View {
-    let cornerRadius: CGFloat
-
-    var body: some View {
-        RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-            .fill(Palette.card)
-    }
-}
-
-extension Color {
-    /// A solid colour that follows the appearance: `light` in light mode, `dark` in dark mode.
-    static func adaptive(light: UInt32, dark: UInt32) -> Color {
-        Color(nsColor: NSColor(name: nil) { appearance in
-            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            let hex = isDark ? dark : light
-            return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255, green: CGFloat((hex >> 8) & 0xFF) / 255,
-                           blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
-        })
     }
 }
 
@@ -157,7 +163,7 @@ private struct PillButtonStyle: ButtonStyle {
     }
 }
 
-/// A row's icon: the glyph alone, no background; accent when active, grey otherwise.
+/// A row's icon: the glyph alone, no background; the "on" colour when active, grey otherwise.
 private struct RowIcon: View {
     static let width: CGFloat = 22
 
@@ -259,14 +265,14 @@ private struct Readout: View {
     }
 }
 
-/// A thin slider with a round knob, like System Settings: a 6 pt track with an accent fill, or a
+/// A thin slider with a round knob, like System Settings: a 6 pt track with the "on" fill, or a
 /// gradient for colour temperature. 28 pt tall to grab; drag or click anywhere along it.
 private struct PanelSlider: View {
     @Binding var value: Double
     let range: ClosedRange<Double>
     let label: String
     let valueText: String
-    /// When set, the track shows this gradient in place of the accent fill.
+    /// When set, the track shows this gradient in place of the "on" fill.
     var gradient: [Color]?
     @Environment(\.isEnabled) private var isEnabled
 
@@ -345,7 +351,7 @@ private let temperatureColors: [Color] = [
     Color(red: 0.62, green: 0.80, blue: 1.00),
 ]
 
-/// A slider on its own white tile: label, slider, readout (the Home layout).
+/// A slider on its own tile: label, slider, readout (the Home layout).
 private struct SliderTile: View {
     let label: String
     @Binding var value: Double
@@ -441,8 +447,8 @@ private struct PlainIconButton: View {
     }
 }
 
-/// The tabs as a flat segmented control: a solid grey track, the selected tab a white pill
-/// (lighter grey in dark mode), which slides sideways to the new one. Each tab is as wide as
+/// The tabs as a segmented control: a faint track, the selected tab on a raised pill (white;
+/// a lighter grey in dark mode) that slides sideways to the new one. Each tab is as wide as
 /// its label plus an equal share of the room left, so a long label like "Light Bar" isn't
 /// squeezed to the width of "PCs".
 private struct TabBar: View {
@@ -466,8 +472,10 @@ private struct TabBar: View {
         .coordinateSpace(.named(Self.space))
         .background(alignment: .topLeading) {
             if let frame = frames[lensTab ?? model.tab] {
+                // A raised pill under the selected tab, as a macOS segmented control has.
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                     .fill(Palette.tabSelected)
+                    .shadow(color: Palette.tabSelectedShadow, radius: 1, y: 0.5)
                     .frame(width: frame.width, height: frame.height)
                     .offset(x: frame.minX, y: frame.minY)
             }
@@ -475,6 +483,8 @@ private struct TabBar: View {
         .padding(2)
         .background(Palette.tabTrack, in: .rect(cornerRadius: 10, style: .continuous))
         .padding(.horizontal, 14)
+        // Start under the current tab, so the first change slides from it rather than jumping.
+        .onAppear { lensTab = model.tab }
         .onChange(of: model.tab) { _, tab in
             withAnimation(reduceMotion ? nil : .spring(response: 0.32, dampingFraction: 0.82)) {
                 lensTab = tab
@@ -606,7 +616,7 @@ private struct SwitchIndicator: View {
             .frame(width: 34, height: 20)
             .overlay(alignment: isOn ? .trailing : .leading) {
                 Circle()
-                    .fill(Color.white)
+                    .fill(isOn ? Palette.switchOnKnob : Color.white)
                     .shadow(color: .black.opacity(0.2), radius: 0.5, y: 0.5)
                     .padding(2)
             }
@@ -1205,19 +1215,19 @@ private struct DisplayInputButton: View {
     let isSelected: Bool
 
     var body: some View {
-        // A plain chip: the selected input gets a light accent tint and accent text.
+        // A plain chip: the selected input in the "on" colour.
         Button {
             row.select(input)
         } label: {
             Text(input.name)
-                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                .foregroundStyle(isSelected ? Palette.active : Color.primary)
+                .font(.system(size: 13, weight: .regular))
+                .foregroundStyle(isSelected ? Palette.onChipText : Color.primary)
                 .lineLimit(1)
                 // Long names like "USB-C / DP 1" shrink a little before they cut off.
                 .minimumScaleFactor(0.85)
                 .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, minHeight: 32)
-                .background(isSelected ? Palette.activeSquare : Palette.tile,
+                .background(isSelected ? Palette.active : Palette.tile,
                             in: .rect(cornerRadius: 8, style: .continuous))
                 .contentShape(.rect(cornerRadius: 8))
         }
@@ -1357,8 +1367,8 @@ private struct LampToggleGrid: View {
     }
 }
 
-/// A switch as a plain chip, the same as a display's input chip: its title, tinted with the
-/// accent while on. The note shows as its tooltip.
+/// A switch as a plain chip, the same as a display's input chip: its title on a faint fill, or
+/// in the "on" colour while on. The note shows as its tooltip.
 private struct LampToggle: View {
     let title: String
     let note: String?
@@ -1370,13 +1380,13 @@ private struct LampToggle: View {
             isOn.toggle()
         } label: {
             Text(title)
-                .font(.system(size: 13, weight: isOn ? .semibold : .regular))
+                .font(.system(size: 13, weight: .regular))
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
-                .foregroundStyle(isOn ? Palette.active : Color.primary)
+                .foregroundStyle(isOn ? Palette.onChipText : Color.primary)
                 .padding(.horizontal, 8)
                 .frame(maxWidth: .infinity, minHeight: 32)
-                .background(isOn ? Palette.activeSquare : Palette.tile, in: .rect(cornerRadius: 8, style: .continuous))
+                .background(isOn ? Palette.active : Palette.tile, in: .rect(cornerRadius: 8, style: .continuous))
                 .opacity(isEnabled ? 1 : 0.45)
                 .contentShape(.rect(cornerRadius: 8))
         }

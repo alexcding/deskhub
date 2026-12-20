@@ -39,7 +39,7 @@ struct LiveAudioDeviceService: AudioDeviceService {
     func setDefaultDevice(_ id: AudioDeviceID, input: Bool) { AudioSystem.setDefaultDevice(id, input: input) }
     func volume(_ id: AudioDeviceID, input: Bool) -> Double? { AudioSystem.volume(id, input: input) }
     func setVolume(_ id: AudioDeviceID, input: Bool, to volume: Double) {
-        AudioSystem.setVolume(id, input: input, to: volume)
+        VolumeWriter.shared.write(volume, to: id, input: input)
     }
     func isMuted(_ id: AudioDeviceID, input: Bool) -> Bool? { AudioSystem.isMuted(id, input: input) }
     func setMuted(_ id: AudioDeviceID, input: Bool, to muted: Bool) {
@@ -58,5 +58,37 @@ struct LiveAudioDeviceService: AudioDeviceService {
     func setBitDepth(_ id: AudioDeviceID, input: Bool, to depth: AudioBitDepth) {
         let ok = AudioSystem.setBitDepth(id, input: input, to: depth)
         Log.write("device \(id) \(input ? "input" : "output") bit depth \(depth.name): \(ok ? "ok" : "FAILED")")
+    }
+}
+
+/// Writes volumes to devices off the main thread, keeping only the latest per device and side.
+/// A slider drag asks many times a second and each write takes a couple of milliseconds, which
+/// on the main thread makes the drag stutter; values asked for while one is being written are
+/// replaced by the newest, which is written next.
+final class VolumeWriter: @unchecked Sendable {
+    static let shared = VolumeWriter()
+
+    private struct Target: Hashable {
+        let id: AudioDeviceID
+        let input: Bool
+    }
+
+    private let queue = DispatchQueue(label: "DeskHub.volume", qos: .userInitiated)
+    private let lock = NSLock()
+    /// The volume to write next, per device and side; guarded by `lock`.
+    private var pending: [Target: Double] = [:]
+
+    func write(_ volume: Double, to id: AudioDeviceID, input: Bool) {
+        let target = Target(id: id, input: input)
+        let isQueued = lock.withLock {
+            let queued = pending[target] != nil
+            pending[target] = volume
+            return queued
+        }
+        guard !isQueued else { return }
+        queue.async { [self] in
+            guard let latest = lock.withLock({ pending.removeValue(forKey: target) }) else { return }
+            AudioSystem.setVolume(target.id, input: target.input, to: latest)
+        }
     }
 }

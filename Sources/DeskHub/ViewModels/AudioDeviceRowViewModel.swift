@@ -21,6 +21,9 @@ final class AudioDeviceRowViewModel: Identifiable {
     static let formatReadInterval: TimeInterval = 5
     /// How long a requested rate or bit depth is shown before the device must report it.
     static let pendingTimeout: TimeInterval = 3
+    /// How long after the volume was last set here a refresh leaves it alone: during a slider
+    /// drag the device may still report an earlier value, which would pull the knob back.
+    static let volumeHold: TimeInterval = 1
 
     /// The sample rates and bit depths the device offers, for its Format pop-ups. Read only
     /// while it is the default, the one the Sound tab shows; empty otherwise.
@@ -35,6 +38,8 @@ final class AudioDeviceRowViewModel: Identifiable {
     @ObservationIgnored private let audio: any AudioDeviceService
     @ObservationIgnored private let now: () -> Date
     @ObservationIgnored private var formatReadAt: Date?
+    /// When the volume was last set here (see `volumeHold`).
+    @ObservationIgnored private var volumeSetAt: Date?
     /// A rate or bit depth just asked for, until the device reports it or the timeout passes;
     /// meanwhile a refresh keeps showing it rather than the old value.
     @ObservationIgnored private var pendingRate: (rate: Double, until: Date)?
@@ -55,6 +60,7 @@ final class AudioDeviceRowViewModel: Identifiable {
         get { storedVolume }
         set {
             storedVolume = newValue
+            volumeSetAt = now()
             audio.setVolume(deviceID, input: isInput, to: newValue)
         }
     }
@@ -104,7 +110,8 @@ final class AudioDeviceRowViewModel: Identifiable {
         let muted = audio.isMuted(device.id, input: isInput)
         if hasVolume != (volume != nil) { hasVolume = volume != nil }
         if hasMute != (muted != nil) { hasMute = muted != nil }
-        if let volume, abs(volume - storedVolume) > 0.005 { storedVolume = volume }
+        let holdsVolume = volumeSetAt.map { now().timeIntervalSince($0) < Self.volumeHold } ?? false
+        if let volume, !holdsVolume, abs(volume - storedVolume) > 0.005 { storedVolume = volume }
         if storedMuted != (muted ?? false) { storedMuted = muted ?? false }
         let becameDefault = isDefault && !self.isDefault
         if self.isDefault != isDefault { self.isDefault = isDefault }

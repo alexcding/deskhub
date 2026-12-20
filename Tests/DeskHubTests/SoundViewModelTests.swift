@@ -143,6 +143,24 @@ struct SoundViewModelTests {
         #expect(audio.setBitDepthCalls.map(\.depth) == [bit16])
     }
 
+    @Test func aVolumeJustSetIsNotPulledBackByARefresh() {
+        var clock = Date(timeIntervalSince1970: 0)
+        let row = AudioDeviceRowViewModel(device: speakers, isInput: false, audio: audio, now: { clock })
+        row.refresh(with: speakers, isDefault: false)
+        #expect(row.volume == 0.4)
+
+        // Mid-drag the device still reports the old volume: the slider keeps the new one.
+        row.volume = 0.8
+        clock += 0.5
+        row.refresh(with: speakers, isDefault: false)
+        #expect(row.volume == 0.8)
+
+        // Once the drag is over, what the device reports wins again.
+        clock += AudioDeviceRowViewModel.volumeHold
+        row.refresh(with: speakers, isDefault: false)
+        #expect(row.volume == 0.4)
+    }
+
     @Test func aRequestedRateIsHeldUntilTheDeviceReportsItOrTimesOut() {
         var clock = Date(timeIntervalSince1970: 0)
         audio.sampleRates = [1: 48000]

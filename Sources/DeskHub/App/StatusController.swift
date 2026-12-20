@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// The menu bar item and the glass panel window it opens: a click on the icon toggles the
+/// The menu bar item and the panel window it opens: a click on the icon toggles the
 /// window, which hangs from the menu bar under the icon. A click anywhere else, Escape or ⌘W
 /// closes it; ⌘, opens Settings and ⌘Q quits.
 @MainActor
@@ -15,6 +15,10 @@ final class StatusController: NSObject {
     private var eventMonitors: [Any] = []
     /// Counts openings; each one gives the card a fresh identity.
     private var openCount = 0
+    /// When the window last closed by itself while the pointer was on the icon. Pressing the icon
+    /// closes it that way first; the icon's action, on release, must then not reopen it. Closing
+    /// it by a click anywhere else leaves this nil, so a quick click on the icon then reopens it.
+    private var autoClosedAt: Date?
     /// Observers that close the window when focus or the Space changes; installed while open.
     private var focusObservers: [(NotificationCenter, NSObjectProtocol)] = []
     /// The card's height, as last reported (where it is or is animating to).
@@ -53,6 +57,8 @@ final class StatusController: NSObject {
             self?.fitWindow(toCard: height, shrink: false)
         }, onSettledHeight: { [weak self] height in
             self?.fitWindow(toCard: height, shrink: true)
+            // The card has its final shape: the window's shadow follows it.
+            self?.window?.invalidateShadow()
         })
     }
 
@@ -113,7 +119,11 @@ final class StatusController: NSObject {
     @objc private func togglePanel() {
         if window.isVisible {
             closePanel()
+        } else if let closed = autoClosedAt, Date().timeIntervalSince(closed) < 2 {
+            // This click already closed it (pressing the icon took focus from the window).
+            autoClosedAt = nil
         } else {
+            autoClosedAt = nil
             openPanel()
         }
     }
@@ -130,21 +140,40 @@ final class StatusController: NSObject {
         let visible = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame ?? anchor
         let x = min(max(anchor.minX, visible.minX + Self.margin), visible.maxX - Self.margin - PanelMetrics.width)
         let top = anchor.minY - Self.gap
-        // The window reaches past the card by the shadow insets; fitWindow sets its height.
-        let insets = MenuPanel.shadowInsets
-        window.setFrame(NSRect(x: x - insets.left, y: top + insets.top - 1,
-                               width: PanelMetrics.width + insets.left + insets.right, height: 1), display: false)
+        // The window is the card's width; fitWindow sets its height.
+        window.setFrame(NSRect(x: x, y: top - 1, width: PanelMetrics.width, height: 1), display: false)
         openCount += 1
-        hostingView.rootView = makePanel(maxHeight: top - visible.minY - Self.margin - insets.bottom)
+        // The card stops short of the screen's bottom margin.
+        hostingView.rootView = makePanel(maxHeight: top - visible.minY - Self.margin)
         fitWindow(toCard: cardHeight, shrink: true)
         hostingView.layoutSubtreeIfNeeded()
+        window.invalidateShadow()
+        // At once, as a menu appears.
         window.orderFrontRegardless()
         window.makeKey()
+        // Once the glass has drawn, the shadow takes its shape.
+        DispatchQueue.main.async { [weak self] in self?.window?.invalidateShadow() }
         button.highlight(true)
         if closesOnOutsideClick {
             installEventMonitors()
             installFocusObservers()
         }
+    }
+
+    /// Closes the window by itself: it lost focus, or a click landed elsewhere.
+    private func autoClosePanel() {
+        guard window.isVisible else { return }
+        autoClosedAt = isPressingIcon ? Date() : nil
+        closePanel()
+    }
+
+    /// Whether the mouse is down on the status item's button now: a press on the icon, whose
+    /// action follows on release. (Not just the pointer resting there while ⌘Tab or a Space
+    /// change closes the window.)
+    private var isPressingIcon: Bool {
+        guard NSEvent.pressedMouseButtons & 1 != 0,
+              let button = statusItem.button, let buttonWindow = button.window else { return false }
+        return buttonWindow.convertToScreen(button.convert(button.bounds, to: nil)).contains(NSEvent.mouseLocation)
     }
 
     /// Closes the window if it is open (also when the Settings window is about to take over).
@@ -167,7 +196,7 @@ final class StatusController: NSObject {
         removeEventMonitors()
         let mouseDowns: NSEvent.EventTypeMask = [.leftMouseDown, .rightMouseDown, .otherMouseDown]
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mouseDowns, handler: { [weak self] _ in
-            MainActor.assumeIsolated { self?.closePanel() }
+            MainActor.assumeIsolated { self?.autoClosePanel() }
         }) {
             eventMonitors.append(global)
         }
@@ -175,12 +204,13 @@ final class StatusController: NSObject {
             MainActor.assumeIsolated {
                 guard let self else { return }
                 if event.window === self.window {
-                    // The window is larger than the card: a click on its clear margin is outside.
+                    // Below a card that is shrinking, the window is clear for a moment: a click
+                    // there is outside.
                     if !self.cardFrame.contains(event.locationInWindow) {
-                        self.closePanel()
+                        self.autoClosePanel()
                     }
                 } else if event.window !== self.statusItem.button?.window {
-                    self.closePanel()
+                    self.autoClosePanel()
                 }
             }
             return event
@@ -200,7 +230,7 @@ final class StatusController: NSObject {
     /// window coming forward) and when the Space changes.
     private func installFocusObservers() {
         let close: @Sendable (Notification) -> Void = { [weak self] _ in
-            MainThread.run { self?.closePanel() }
+            MainThread.run { self?.autoClosePanel() }
         }
         let local = NotificationCenter.default
         let workspace = NSWorkspace.shared.notificationCenter
@@ -213,15 +243,14 @@ final class StatusController: NSObject {
 
     // MARK: Height
 
-    /// Sizes the window to hold a card of `height` plus its shadow insets, top edge fixed. The
+    /// Sizes the window to hold a card of `height`, top edge fixed. The
     /// card animates inside the window, so the window grows at once, before the card does, and
     /// shrinks only once the card has settled (`shrink`): the change is always in the clear
     /// part of the window.
     private func fitWindow(toCard height: CGFloat, shrink: Bool) {
         // The hosting view is made before the window, so it may report a height first.
         guard let window else { return }
-        let insets = MenuPanel.shadowInsets
-        let windowHeight = (height + insets.top + insets.bottom).rounded(.up)
+        let windowHeight = height.rounded(.up)
         var frame = window.frame
         guard windowHeight > frame.height || (shrink && windowHeight < frame.height) else { return }
         frame.origin.y = frame.maxY - windowHeight
@@ -231,10 +260,8 @@ final class StatusController: NSObject {
 
     /// The card's rectangle in window coordinates.
     private var cardFrame: NSRect {
-        let insets = MenuPanel.shadowInsets
         let bounds = window.contentView?.bounds ?? .zero
-        return NSRect(x: insets.left, y: bounds.maxY - insets.top - cardHeight,
-                      width: PanelMetrics.width, height: cardHeight)
+        return NSRect(x: 0, y: bounds.maxY - cardHeight, width: PanelMetrics.width, height: cardHeight)
     }
 
     // MARK: Self-test support
