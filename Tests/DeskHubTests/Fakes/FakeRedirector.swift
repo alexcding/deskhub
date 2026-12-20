@@ -9,7 +9,6 @@ final class FakeRedirector: RedirectControlling {
     var permission = Redirector.Permission.unknown
     var sampleRates: [Double] = []
     var currentRate: Double?
-    var snapshot = Levels.Snapshot()
 
     private(set) var reconcileCalls: [Bool] = []
     private(set) var setSampleRateCalls: [Double] = []
@@ -20,5 +19,4 @@ final class FakeRedirector: RedirectControlling {
     func availableSampleRates() -> [Double] { sampleRates }
     func currentSampleRate() -> Double? { currentRate }
     func setSampleRate(_ rate: Double) { setSampleRateCalls.append(rate) }
-    func levelSnapshot() -> Levels.Snapshot { snapshot }
 }

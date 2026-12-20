@@ -5,7 +5,7 @@ import SwiftUI
 // tab bar on every tab; the content of the selected tab below. Grouped layout drawn as
 // see-through cards on menu glass, light or dark, with small uppercase group headers,
 // neutral colours, and the "on" colour (Palette.active) for what is on.
-// Each section and row is its own view so a change (a meter tick, a slider drag) redraws only
+// Each section and row is its own view so a change (a slider drag) redraws only
 // the view that reads it.
 
 /// The panel's entry point. Fixed width; height follows the selected tab.
@@ -56,7 +56,7 @@ struct PanelView: View {
 // MARK: - Style
 
 /// Neutral colours on the panel's menu glass, and one "on" colour for things that are on:
-/// selected chips, active icons, switches, slider and meter fills. Everything that is off stays
+/// selected chips, active icons, switches and slider fills. Everything that is off stays
 /// neutral. Other hues are functional status (running / online / offline) and the
 /// colour-temperature hints.
 private enum Palette {
@@ -81,7 +81,7 @@ private enum Palette {
         isDark(appearance) || accentIsLight ? .black : .white
     })
     static let iconInk = Color.secondary
-    /// Slider and meter track; and the filled part.
+    /// Slider track; and the filled part.
     static let track = Color.primary.opacity(0.10)
     static let fill = active
     static let switchOn = active
@@ -184,26 +184,18 @@ private struct RowIcon: View {
 private struct GroupSection<Content: View>: View {
     let title: String
     var joined = false
-    /// A small control at the right end of the header, such as a display's edit button.
-    var accessory: AnyView?
     @ViewBuilder let content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Text(title.uppercased())
-                    .font(.system(size: 11, weight: .semibold))
-                    .tracking(0.6)
-                    .foregroundStyle(Palette.secondaryText)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .accessibilityAddTraits(.isHeader)
-                if let accessory {
-                    Spacer(minLength: 4)
-                    accessory
-                }
-            }
-            .padding(.horizontal, 4)
+            Text(title.uppercased())
+                .font(.system(size: 11, weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(Palette.secondaryText)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .accessibilityAddTraits(.isHeader)
+                .padding(.horizontal, 4)
             .frame(minHeight: 14)
             if joined {
                 VStack(spacing: 0) {
@@ -254,13 +246,12 @@ private struct SliderLabel: View {
 /// The value readout at the end of a slider.
 private struct Readout: View {
     let text: String
-    var width: CGFloat = 44
 
     var body: some View {
         Text(verbatim: text)
             .font(.system(size: 12).monospacedDigit())
             .foregroundStyle(Palette.secondaryText)
-            .frame(width: width, alignment: .trailing)
+            .frame(width: 44, alignment: .trailing)
             .accessibilityHidden(true)
     }
 }
@@ -275,6 +266,10 @@ private struct PanelSlider: View {
     /// When set, the track shows this gradient in place of the "on" fill.
     var gradient: [Color]?
     @Environment(\.isEnabled) private var isEnabled
+    /// True while the pointer drags this slider: the knob then follows it exactly. A change from
+    /// elsewhere (the volume or brightness keys, a refresh) glides to the new value instead.
+    @GestureState private var isDragging = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private static let trackHeight: CGFloat = 6
     private static let knob: CGFloat = 18
@@ -304,6 +299,7 @@ private struct PanelSlider: View {
                     .shadow(color: .black.opacity(0.2), radius: 1.5, y: 1)
                     .offset(x: travel * fraction)
             }
+            .animation(isDragging || reduceMotion ? nil : .easeOut(duration: 0.18), value: fraction)
             .frame(width: width, height: proxy.size.height)
             .contentShape(.rect)
             .gesture(dragGesture(width: width))
@@ -329,6 +325,7 @@ private struct PanelSlider: View {
     /// the knob stays under the pointer and a click on the knob doesn't move it.
     private func dragGesture(width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0)
+            .updating($isDragging) { _, dragging, _ in dragging = true }
             .onChanged { drag in
                 guard isEnabled, width > 0 else { return }
                 let travel = max(width - Self.knob, 1)
@@ -395,8 +392,9 @@ private struct HeaderView: View {
                 Text("DeskHub")
                     .font(.system(size: 16, weight: .semibold))
                 Spacer(minLength: 8)
+                // The tab's own page in Settings (General from Home).
                 PlainIconButton(symbol: "gearshape", label: "Settings", help: "Settings… (⌘,)") {
-                    model.showSettings(model.settingsSection)
+                    model.showSettings(model.tab.settingsSection)
                 }
                 PlainIconButton(symbol: "power", label: "Quit DeskHub", help: "Quit DeskHub (⌘Q)") {
                     NSApp.terminate(nil)
@@ -827,18 +825,14 @@ private func pcStatusText(_ status: PCStatus) -> String {
 // MARK: - Redirect tab
 
 /// The Sound tab's redirect card, kept short: its status (with the route) beside the switch,
-/// the meters and the gain. Devices, sample rate and ceiling are set in Settings (the gear in the header).
+/// and the gain. Devices, sample rate and ceiling are set in Settings → Redirect.
 private struct RedirectGroup: View {
     let model: AppViewModel
     let redirect: RedirectViewModel
 
     var body: some View {
         @Bindable var redirect = redirect
-        GroupSection(title: "Redirect", accessory: AnyView(SectionHeaderButton(
-            symbol: "gearshape", label: "Redirect settings", help: "Devices, sample rate and ceiling",
-            hint: "Opens DeskHub Settings to choose the redirect's devices, sample rate and ceiling") {
-                model.showSettings(.redirect)
-            })) {
+        GroupSection(title: "Redirect") {
             VStack(spacing: 0) {
                 // One line: a status dot and the redirect's state (its route while running), then the switch.
                 HStack(spacing: 8) {
@@ -859,72 +853,16 @@ private struct RedirectGroup: View {
                 .padding(.horizontal, 12)
                 .frame(minHeight: 44)
                 Divider().padding(.leading, 12)
-                VStack(spacing: 10) {
-                    MeterView(meter: redirect.meter)
-                    HStack(spacing: 10) {
-                        SliderLabel(text: "Gain", width: 28)
-                        PanelSlider(value: $redirect.gainDB, range: RedirectViewModel.gainRange, label: "Gain",
-                                    valueText: decibelText(redirect.gainDB))
-                        Readout(text: decibelText(redirect.gainDB))
-                    }
+                HStack(spacing: 10) {
+                    SliderLabel(text: "Gain", width: 28)
+                    PanelSlider(value: $redirect.gainDB, range: RedirectViewModel.gainRange, label: "Gain",
+                                valueText: decibelText(redirect.gainDB))
+                    Readout(text: decibelText(redirect.gainDB))
                 }
                 .padding(12)
             }
             .tile()
         }
-    }
-}
-
-/// The only view that reads the meter, so its 10 Hz updates redraw nothing else.
-private struct MeterView: View {
-    let meter: MeterViewModel
-
-    var body: some View {
-        VStack(spacing: 8) {
-            MeterBar(label: "In", level: meter.inputLevel, peak: meter.inputPeak,
-                     text: meter.inputText, isActive: meter.isActive)
-            MeterBar(label: "Out", level: meter.outputLevel, peak: meter.outputPeak,
-                     text: meter.outputText, isActive: meter.isActive)
-        }
-    }
-}
-
-private struct MeterBar: View {
-    let label: String
-    let level: Double
-    let peak: Double
-    let text: String
-    let isActive: Bool
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Text(label)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Palette.secondaryText)
-                .frame(width: 28, alignment: .leading)
-            GeometryReader { proxy in
-                ZStack(alignment: .leading) {
-                    Rectangle()
-                        .fill(Palette.track)
-                    Rectangle()
-                        .fill(Palette.fill)
-                        .frame(width: proxy.size.width * level)
-                        .opacity(isActive ? 1 : 0)
-                    Rectangle()
-                        .fill(Color.primary.opacity(0.75))
-                        .frame(width: 2)
-                        .offset(x: max(proxy.size.width * peak - 1, 0))
-                        .opacity(isActive && peak > 0 ? 1 : 0)
-                }
-                .clipShape(.capsule)
-            }
-            .frame(height: 10)
-            .animation(.linear(duration: 0.1), value: level)
-            Readout(text: text, width: 52)
-        }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(label) level")
-        .accessibilityValue(isActive ? text : "Idle")
     }
 }
 
@@ -1107,44 +1045,10 @@ private struct DisplaysGroup: View {
             }
         }
         ForEach(displays) { row in
-            GroupSection(title: row.name, accessory: editButton(for: row)) {
+            GroupSection(title: row.name) {
                 DisplayCard(row: row)
             }
         }
-    }
-
-    /// A small pencil at the right of a DDC monitor's header: opens Settings to rename or hide
-    /// its inputs.
-    private func editButton(for row: DisplayRowViewModel) -> AnyView? {
-        guard row.control == .brightnessAndInputs && !row.allInputs.isEmpty else { return nil }
-        return AnyView(SectionHeaderButton(
-            symbol: "pencil", label: "Edit \(row.name) inputs", help: "Rename or hide this monitor's inputs",
-            hint: "Opens DeskHub Settings to rename or hide this monitor's inputs") {
-                model.showSettings(.displays)
-            })
-    }
-}
-
-/// A small icon button at the right end of a section header, in the header's grey.
-private struct SectionHeaderButton: View {
-    let symbol: String
-    let label: String
-    let help: String
-    let hint: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Palette.secondaryText)
-                .frame(width: 20, height: 14)
-                .contentShape(.rect)
-        }
-        .buttonStyle(PressableStyle())
-        .help(help)
-        .accessibilityLabel(label)
-        .accessibilityHint(hint)
     }
 }
 
@@ -1241,7 +1145,7 @@ private struct DisplayInputButton: View {
 
 /// The Light Bar tab: the lamp's status, power, brightness and colour in one card, then its
 /// automatic modes as chips and the preset. Everything else (presence, ambient light, modes,
-/// Hue) is in Settings, behind the gear in the header. Greyed out while no lamp is connected.
+/// Hue) is in Settings → Light Bar. Greyed out while no lamp is connected.
 private struct LightBarTab: View {
     let model: AppViewModel
     let lightBar: LightBarModel
@@ -1249,11 +1153,7 @@ private struct LightBarTab: View {
 
     var body: some View {
         @Bindable var lightBar = lightBar
-        GroupSection(title: "iScreenBar", accessory: AnyView(SectionHeaderButton(
-            symbol: "gearshape", label: "Light bar settings", help: "Presence, ambient light, modes and Hue",
-            hint: "Opens DeskHub Settings for the light bar") {
-                model.showSettings(.lightBar)
-            })) {
+        GroupSection(title: "iScreenBar") {
             VStack(spacing: 0) {
                 HStack(spacing: 8) {
                     Circle()
@@ -1440,17 +1340,13 @@ private struct PresetMenu: View {
 
 // MARK: - PCs tab
 
-/// Saved PCs, one row each with Wake. Adding and editing is in Settings (the gear).
+/// Saved PCs, one row each with Wake. Adding and editing is in Settings → PCs.
 private struct PCsGroup: View {
     let model: AppViewModel
     let pcs: PCsViewModel
 
     var body: some View {
-        GroupSection(title: "Saved PCs", joined: !pcs.rows.isEmpty, accessory: AnyView(SectionHeaderButton(
-            symbol: "gearshape", label: "Manage PCs", help: "Add, edit or remove PCs",
-            hint: "Opens DeskHub Settings to add, edit or remove PCs") {
-                model.showSettings(.pcs)
-            })) {
+        GroupSection(title: "Saved PCs", joined: !pcs.rows.isEmpty) {
             if pcs.rows.isEmpty {
                 Button {
                     model.showSettings(.pcs)

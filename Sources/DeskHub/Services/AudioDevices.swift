@@ -325,11 +325,49 @@ enum AudioSystem {
 
     // MARK: Change notification
 
+    /// Calls `handler` on the main thread when the device's volume or mute changes on one side,
+    /// whoever changed it (the volume keys, another app, DeskHub). Listens for as long as the
+    /// returned object lives; nil if the device has neither property to listen to (yet).
+    static func observeVolume(
+        _ id: AudioDeviceID, input: Bool, _ handler: @escaping @MainActor @Sendable () -> Void
+    ) -> AnyObject? {
+        let listener = VolumeListener(id: id, addresses: [
+            address(virtualMainVolume, scope(input: input)), address(kAudioDevicePropertyMute, scope(input: input)),
+        ], handler: handler)
+        return listener.isListening ? listener : nil
+    }
+
     /// Calls `handler` on the main thread whenever a device is added or removed.
     static func onDevicesChanged(_ handler: @escaping @Sendable () -> Void) {
         var addr = address(kAudioHardwarePropertyDevices)
         AudioObjectAddPropertyListenerBlock(systemObject, &addr, DispatchQueue.global(qos: .utility)) { _, _ in
             MainThread.run { handler() }
+        }
+    }
+}
+
+/// A CoreAudio property listener on one device, removed when this object goes away.
+private final class VolumeListener: @unchecked Sendable {
+    private let id: AudioDeviceID
+    private let addresses: [AudioObjectPropertyAddress]
+    private let queue = DispatchQueue(label: "DeskHub.volume-listener", qos: .userInitiated)
+    private let block: AudioObjectPropertyListenerBlock
+    var isListening: Bool { !addresses.isEmpty }
+
+    init(id: AudioDeviceID, addresses: [AudioObjectPropertyAddress],
+         handler: @escaping @MainActor @Sendable () -> Void) {
+        self.id = id
+        self.block = { _, _ in MainThread.run(handler) }
+        var listened: [AudioObjectPropertyAddress] = []
+        for var address in addresses where AudioObjectHasProperty(id, &address) {
+            if AudioObjectAddPropertyListenerBlock(id, &address, queue, block) == noErr { listened.append(address) }
+        }
+        self.addresses = listened
+    }
+
+    deinit {
+        for var address in addresses {
+            AudioObjectRemovePropertyListenerBlock(id, &address, queue, block)
         }
     }
 }

@@ -58,3 +58,16 @@ enum PanelTab: String, CaseIterable, Identifiable {
         }
     }
 }
+
+extension PanelTab {
+    /// The Settings page the panel's gear (and ⌘,) opens on this tab.
+    var settingsSection: SettingsSection {
+        switch self {
+        case .home: return .general
+        case .sound: return .sound
+        case .displays: return .displays
+        case .lightBar: return .lightBar
+        case .pcs: return .pcs
+        }
+    }
+}

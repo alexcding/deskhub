@@ -187,7 +187,7 @@ final class StatusController: NSObject {
 
     private func openSettings() {
         closePanel()
-        model.showSettings(model.settingsSection)
+        model.showSettings(model.tab.settingsSection)
     }
 
     /// A click outside the window closes it: in another app (global monitor) or in another of

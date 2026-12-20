@@ -46,6 +46,25 @@ final class FakeAudioDeviceService: AudioDeviceService {
         setVolumeCalls.append((id, input, volume))
     }
 
+    /// The latest `observeVolume` handler per device and side, and every registration made.
+    private var volumeObservers: [String: @MainActor () -> Void] = [:]
+    private(set) var observeVolumeCalls: [String] = []
+    /// While false, `observeVolume` has nothing to listen to and returns nil.
+    var canObserveVolume = true
+
+    func observeVolume(_ id: AudioDeviceID, input: Bool, onChange: @escaping @MainActor @Sendable () -> Void) -> AnyObject? {
+        observeVolumeCalls.append(Self.key(id, input))
+        guard canObserveVolume else { return nil }
+        volumeObservers[Self.key(id, input)] = onChange
+        return NSObject()
+    }
+
+    /// The device's volume changes outside DeskHub (the volume keys): sets it and notifies.
+    func changeVolumeElsewhere(_ id: AudioDeviceID, input: Bool, to volume: Double) {
+        volumes[Self.key(id, input)] = volume
+        volumeObservers[Self.key(id, input)]?()
+    }
+
     func isMuted(_ id: AudioDeviceID, input: Bool) -> Bool? { mutes[Self.key(id, input)] }
 
     func setMuted(_ id: AudioDeviceID, input: Bool, to muted: Bool) {

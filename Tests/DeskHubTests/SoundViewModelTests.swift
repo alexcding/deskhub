@@ -161,6 +161,44 @@ struct SoundViewModelTests {
         #expect(row.volume == 0.4)
     }
 
+    @Test func aVolumeChangedElsewhereShowsAtOnceUnlessJustSetHere() {
+        var clock = Date(timeIntervalSince1970: 0)
+        let row = AudioDeviceRowViewModel(device: speakers, isInput: false, audio: audio, now: { clock })
+        row.refresh(with: speakers, isDefault: false)
+
+        // The volume keys: shown without waiting for a refresh.
+        audio.changeVolumeElsewhere(1, input: false, to: 0.6)
+        #expect(row.volume == 0.6)
+
+        // Mid-drag, the device reporting its own earlier writes doesn't pull the slider back.
+        row.volume = 0.9
+        audio.changeVolumeElsewhere(1, input: false, to: 0.85)
+        #expect(row.volume == 0.9)
+
+        clock += AudioDeviceRowViewModel.volumeHold
+        audio.changeVolumeElsewhere(1, input: false, to: 0.3)
+        #expect(row.volume == 0.3)
+    }
+
+    @Test func aRowListensAgainWhenItsDeviceChangesOrHadNothingToListenTo() {
+        audio.canObserveVolume = false
+        let row = AudioDeviceRowViewModel(device: speakers, isInput: false, audio: audio)
+        row.refresh(with: speakers, isDefault: false)
+        // Nothing to listen to yet: tried again on the next refresh, then kept.
+        audio.canObserveVolume = true
+        row.refresh(with: speakers, isDefault: false)
+        row.refresh(with: speakers, isDefault: false)
+        #expect(audio.observeVolumeCalls == ["1/out", "1/out"])
+
+        // The same device back under a new id (reconnected): listens to the new one.
+        let reconnected = AudioDevice.make(9, "speakers", name: "MacBook Speakers", outputs: 2)
+        audio.volumes["9/out"] = 0.2
+        row.refresh(with: reconnected, isDefault: false)
+        #expect(audio.observeVolumeCalls == ["1/out", "1/out", "9/out"])
+        audio.changeVolumeElsewhere(9, input: false, to: 0.7)
+        #expect(row.volume == 0.7)
+    }
+
     @Test func aRequestedRateIsHeldUntilTheDeviceReportsItOrTimesOut() {
         var clock = Date(timeIntervalSince1970: 0)
         audio.sampleRates = [1: 48000]

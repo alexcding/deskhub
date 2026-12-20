@@ -15,6 +15,12 @@ enum SystemActions {
     /// Bundle identifier of iScreen Menu, the app DeskHub's lamp features were ported from.
     static let iScreenMenuBundleID = "local.qiu.iScreenBarStudioSync"
 
+    /// True while a mouse button is held down in one of DeskHub's windows (the panel or
+    /// Settings has focus): a slider being dragged, a button being pressed.
+    static func isMouseDown() -> Bool {
+        NSEvent.pressedMouseButtons != 0 && NSApp.keyWindow != nil
+    }
+
     /// True while iScreen Menu is running. Two programs must not both automate the lamp.
     static func isOtherLampAppRunning() -> Bool {
         !NSRunningApplication.runningApplications(withBundleIdentifier: iScreenMenuBundleID).isEmpty

@@ -14,6 +14,10 @@ protocol AudioDeviceService {
     /// 0...1, or nil if the device has no adjustable volume on that side.
     func volume(_ id: AudioDeviceID, input: Bool) -> Double?
     func setVolume(_ id: AudioDeviceID, input: Bool, to volume: Double)
+    /// Calls `onChange` (on the main thread) when the device's volume or mute changes on that
+    /// side, by whatever means; for as long as the returned object lives. nil if there is
+    /// nothing to listen to (yet).
+    func observeVolume(_ id: AudioDeviceID, input: Bool, onChange: @escaping @MainActor @Sendable () -> Void) -> AnyObject?
     /// nil if the device has no mute switch on that side.
     func isMuted(_ id: AudioDeviceID, input: Bool) -> Bool?
     func setMuted(_ id: AudioDeviceID, input: Bool, to muted: Bool)
@@ -40,6 +44,9 @@ struct LiveAudioDeviceService: AudioDeviceService {
     func volume(_ id: AudioDeviceID, input: Bool) -> Double? { AudioSystem.volume(id, input: input) }
     func setVolume(_ id: AudioDeviceID, input: Bool, to volume: Double) {
         VolumeWriter.shared.write(volume, to: id, input: input)
+    }
+    func observeVolume(_ id: AudioDeviceID, input: Bool, onChange: @escaping @MainActor @Sendable () -> Void) -> AnyObject? {
+        AudioSystem.observeVolume(id, input: input, onChange)
     }
     func isMuted(_ id: AudioDeviceID, input: Bool) -> Bool? { AudioSystem.isMuted(id, input: input) }
     func setMuted(_ id: AudioDeviceID, input: Bool, to muted: Bool) {

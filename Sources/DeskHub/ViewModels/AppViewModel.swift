@@ -5,8 +5,9 @@ import Observation
 /// the app delegate; views take it (or one of its feature models) as a plain `let`.
 ///
 /// Lifecycle: nothing is read from the system until a presenter (the panel window or the Settings
-/// window) appears. While at least one is visible this object runs the only timers: the meter
-/// at 10 Hz and a full refresh every second. Feature view models have no timers of their own.
+/// window) appears. While at least one is visible this object runs the only timer: a full
+/// refresh every second, skipped while a mouse button is down (a refresh takes long enough on
+/// the main thread to make a slider drag stutter). Feature view models have no timers of their own.
 @MainActor
 @Observable
 final class AppViewModel: AssignsChanges {
@@ -41,9 +42,13 @@ final class AppViewModel: AssignsChanges {
     @ObservationIgnored private let settings: Settings
     @ObservationIgnored private let loginItem: any LoginItemService
     @ObservationIgnored private let isOtherLampAppRunning: @MainActor () -> Bool
+    @ObservationIgnored private let isMouseDown: @MainActor () -> Bool
     @ObservationIgnored private var presenters = 0
-    @ObservationIgnored private var meterTimer: Timer?
     @ObservationIgnored private var refreshTimer: Timer?
+    /// Refreshes skipped in a row while the mouse is down (see `maxSkippedRefreshes`).
+    @ObservationIgnored private var skippedRefreshes = 0
+    /// A refresh is never put off longer than this many seconds, even if the button is held.
+    static let maxSkippedRefreshes = 3
 
     init(
         settings: Settings,
@@ -55,6 +60,7 @@ final class AppViewModel: AssignsChanges {
         lightBar: LightBarModel? = nil,
         hue: HueViewModel? = nil,
         isOtherLampAppRunning: @escaping @MainActor () -> Bool = SystemActions.isOtherLampAppRunning,
+        isMouseDown: @escaping @MainActor () -> Bool = SystemActions.isMouseDown,
         now: @escaping () -> Date = Date.init,
         runAfter: @escaping RunAfter = SystemActions.runAfter,
         openPrivacySettings: @escaping @MainActor () -> Void = SystemActions.openMicrophonePrivacySettings
@@ -62,6 +68,7 @@ final class AppViewModel: AssignsChanges {
         self.settings = settings
         self.loginItem = loginItem
         self.isOtherLampAppRunning = isOtherLampAppRunning
+        self.isMouseDown = isMouseDown
         let lightBar = lightBar ?? LightBarModel()
         let hue = hue ?? HueViewModel()
         self.lightBar = lightBar
@@ -174,23 +181,30 @@ final class AppViewModel: AssignsChanges {
         lightBar.refresh()
         startLampAutomationIfPossible()
         pcs.refresh()
-        redirect.updateMeter()
     }
 
     private func presenterAppeared() {
         presenters += 1
         refresh()
         guard presenters == 1 else { return }
-        meterTimer = repeating(every: 0.1) { $0.redirect.updateMeter() }
-        refreshTimer = repeating(every: 1) { $0.refresh() }
+        refreshTimer = repeating(every: 1) { $0.refreshTick() }
+    }
+
+    /// The once-a-second refresh, put off while the mouse is down (a slider being dragged) so
+    /// it doesn't make the drag stutter; the first tick after release catches up.
+    func refreshTick() {
+        if isMouseDown() && skippedRefreshes < Self.maxSkippedRefreshes {
+            skippedRefreshes += 1
+            return
+        }
+        skippedRefreshes = 0
+        refresh()
     }
 
     private func presenterDisappeared() {
         presenters = max(0, presenters - 1)
         guard presenters == 0 else { return }
-        meterTimer?.invalidate()
         refreshTimer?.invalidate()
-        meterTimer = nil
         refreshTimer = nil
     }
 

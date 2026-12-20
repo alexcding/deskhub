@@ -14,7 +14,7 @@ macOS 26 or later.
 | Tab | Controls |
 | --- | --- |
 | **Home** | The everyday controls in one place, grouped by Audio, Screen, Light and PC: speaker volume and mute, monitor brightness, lamp, and Wake buttons. |
-| **Sound** | Output and input pop-ups that set the Mac's defaults, with volume and mute, and the current format and auto switch at a glance; and the redirect's on/off switch and status, meters and gain. Sample rate, bit depth and auto switch (to an output such as Bluetooth earbuds when it connects, and back when it leaves) are set in Settings → Sound; the redirect's devices, sample rate, gain and ceiling in Settings → Redirect. |
+| **Sound** | Output and input pop-ups that set the Mac's defaults, with volume and mute, and the current format and auto switch at a glance; and the redirect's on/off switch and status, and gain. Sample rate, bit depth and auto switch (to an output such as Bluetooth earbuds when it connects, and back when it leaves) are set in Settings → Sound; the redirect's devices, sample rate, gain and ceiling in Settings → Redirect. |
 | **Displays** | Brightness for Apple displays (Studio Display) and for monitors that speak DDC/CI, and input buttons for DDC monitors. |
 | **Light Bar** | The BenQ iScreenBar: power, brightness and colour; switches for auto light, follow display, auto colour, sleep sync, auto tone, Hue sync, presence and video mode; and the preset. Presence, ambient light, modes and Hue are set in Settings → Light Bar. |
 | **PCs** | Saved PCs with an online/offline dot and a Wake button (Wake-on-LAN); they are added and edited in Settings → PCs. |

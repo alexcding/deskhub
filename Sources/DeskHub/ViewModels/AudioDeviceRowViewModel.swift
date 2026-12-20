@@ -40,6 +40,10 @@ final class AudioDeviceRowViewModel: Identifiable {
     @ObservationIgnored private var formatReadAt: Date?
     /// When the volume was last set here (see `volumeHold`).
     @ObservationIgnored private var volumeSetAt: Date?
+    /// Tells this row at once when the device's volume or mute changes elsewhere (the volume
+    /// keys), rather than at the next refresh; and the device it listens to.
+    @ObservationIgnored private var volumeObserver: AnyObject?
+    @ObservationIgnored private var observedDeviceID: AudioDeviceID?
     /// A rate or bit depth just asked for, until the device reports it or the timeout passes;
     /// meanwhile a refresh keeps showing it rather than the old value.
     @ObservationIgnored private var pendingRate: (rate: Double, until: Date)?
@@ -106,13 +110,14 @@ final class AudioDeviceRowViewModel: Identifiable {
     /// Re-reads the device so changes made elsewhere (keyboard volume keys) show up.
     func refresh(with device: AudioDevice, isDefault: Bool) {
         deviceID = device.id
-        let volume = audio.volume(device.id, input: isInput)
-        let muted = audio.isMuted(device.id, input: isInput)
-        if hasVolume != (volume != nil) { hasVolume = volume != nil }
-        if hasMute != (muted != nil) { hasMute = muted != nil }
-        let holdsVolume = volumeSetAt.map { now().timeIntervalSince($0) < Self.volumeHold } ?? false
-        if let volume, !holdsVolume, abs(volume - storedVolume) > 0.005 { storedVolume = volume }
-        if storedMuted != (muted ?? false) { storedMuted = muted ?? false }
+        // Listen to the device; again on a later refresh if it had nothing to listen to yet.
+        if observedDeviceID != device.id || volumeObserver == nil {
+            observedDeviceID = device.id
+            volumeObserver = audio.observeVolume(device.id, input: isInput) { [weak self] in
+                self?.volumeChangedElsewhere()
+            }
+        }
+        readVolumeAndMute()
         let becameDefault = isDefault && !self.isDefault
         if self.isDefault != isDefault { self.isDefault = isDefault }
         guard isDefault else {
@@ -123,6 +128,27 @@ final class AudioDeviceRowViewModel: Identifiable {
         if becameDefault || due || pendingRate != nil || pendingDepth != nil {
             refreshFormat()
         }
+    }
+
+    /// The device says its volume or mute changed. Mid-drag that is this row's own writes,
+    /// already shown.
+    private func volumeChangedElsewhere() {
+        guard !holdsVolume else { return }
+        readVolumeAndMute()
+    }
+
+    private func readVolumeAndMute() {
+        let volume = audio.volume(deviceID, input: isInput)
+        let muted = audio.isMuted(deviceID, input: isInput)
+        if hasVolume != (volume != nil) { hasVolume = volume != nil }
+        if hasMute != (muted != nil) { hasMute = muted != nil }
+        if let volume, !holdsVolume, abs(volume - storedVolume) > 0.005 { storedVolume = volume }
+        if storedMuted != (muted ?? false) { storedMuted = muted ?? false }
+    }
+
+    /// Whether the volume was set here moments ago (see `volumeHold`).
+    private var holdsVolume: Bool {
+        volumeSetAt.map { now().timeIntervalSince($0) < Self.volumeHold } ?? false
     }
 
     private func refreshFormat() {

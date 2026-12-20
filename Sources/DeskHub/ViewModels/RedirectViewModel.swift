@@ -7,16 +7,13 @@ struct DeviceChoice: Identifiable, Equatable {
     let name: String
 }
 
-/// The audio redirect: its status, its route and processing settings, and its level meter.
+/// The audio redirect: its status, its route and processing settings.
 /// Setters apply the change (save it and bring the redirect in line).
 @MainActor
 @Observable
 final class RedirectViewModel: AssignsChanges {
     static let ceilingChoices: [Double] = [-1, -3, -6, -12, -18]
     static let gainRange: ClosedRange<Double> = 0...60
-
-    /// Live levels, updated by `updateMeter()`.
-    let meter = MeterViewModel()
 
     private(set) var statusText = ""
     private(set) var isRunning = false
@@ -156,11 +153,6 @@ final class RedirectViewModel: AssignsChanges {
     func refresh() {
         stateChanged()
         syncChoices()
-    }
-
-    /// Feeds the meter the latest levels, or idles it while the redirect is not running.
-    func updateMeter() {
-        meter.update(redirector.isRunning ? redirector.levelSnapshot() : nil)
     }
 
     private func syncChoices() {

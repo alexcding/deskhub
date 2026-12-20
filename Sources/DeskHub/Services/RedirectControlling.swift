@@ -15,12 +15,6 @@ protocol RedirectControlling: AnyObject {
     /// The input device's current sample rate, if it is connected.
     func currentSampleRate() -> Double?
     func setSampleRate(_ rate: Double)
-    /// The latest input and output levels.
-    func levelSnapshot() -> Levels.Snapshot
 }
 
-extension Redirector: RedirectControlling {
-    func levelSnapshot() -> Levels.Snapshot {
-        levels.snapshot()
-    }
-}
+extension Redirector: RedirectControlling {}
