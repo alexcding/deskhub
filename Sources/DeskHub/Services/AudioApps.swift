@@ -2,9 +2,9 @@ import AppKit
 import CoreAudio
 
 /// An app with audio connections, gathered from all its processes: browsers and Electron apps
-/// play from helper processes, Safari from a WebKit process.
+/// play from helper processes, Safari from a WebKit process. All simulators count as one app.
 struct AudioApp: Equatable, Identifiable {
-    /// The app's bundle ID.
+    /// The app's bundle ID; "simulator" for simulators.
     let id: String
     let name: String
     let bundleURL: URL?
@@ -18,7 +18,8 @@ struct AudioApp: Equatable, Identifiable {
 struct AudioClientProcess: Equatable {
     let object: AudioObjectID
     let isPlaying: Bool
-    /// The app responsible for the process; nil for daemons and other processes with no app.
+    /// The app responsible for the process, or `Simulators.app` if it runs in a simulator;
+    /// nil for daemons and other processes with neither.
     let app: AppIdentity?
 
     struct AppIdentity: Equatable {
@@ -75,7 +76,7 @@ enum AudioProcesses {
                cached.app != nil || now.timeIntervalSince(cached.checked) < retryLookup {
                 app = cached.app
             } else {
-                app = (try? process.pid).flatMap(responsibleApp)
+                app = (try? process.pid).flatMap { responsibleApp($0) ?? Simulators.app(for: $0) }
                 appCache[process.id] = (app, now)
             }
             return AudioClientProcess(

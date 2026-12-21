@@ -14,7 +14,7 @@ macOS 26 or later.
 | Tab | Controls |
 | --- | --- |
 | **Home** | The everyday controls in one place, grouped by Audio, Screen, Light and PC: speaker volume and mute, monitor brightness, lamp, and Wake buttons. |
-| **Sound** | Output and input pop-ups that set the Mac's defaults, with volume and mute, and the current format and auto switch at a glance; then a volume slider for each app playing sound. Sample rate, bit depth and auto switch (to an output such as Bluetooth earbuds when it connects, and back when it leaves) are set in Settings → Sound. |
+| **Sound** | Output and input pop-ups that set the Mac's defaults, with volume and mute, and the current format and auto switch at a glance; then a volume slider for each app playing sound (simulators share one). Sample rate, bit depth and auto switch (to an output such as Bluetooth earbuds when it connects, and back when it leaves) are set in Settings → Sound. |
 | **Displays** | Brightness for Apple displays (Studio Display) and for monitors that speak DDC/CI, and input buttons for DDC monitors. |
 | **Light Bar** | The BenQ iScreenBar: power, brightness and colour; switches for auto light, follow display, auto colour, sleep sync, auto tone, Hue sync, presence and video mode; and the preset. Presence, ambient light, modes and Hue are set in Settings → Light Bar. |
 | **PCs** | Saved PCs with an online/offline dot and a Wake button (Wake-on-LAN); they are added and edited in Settings → PCs. |
@@ -68,10 +68,11 @@ On first launch macOS asks for:
   and a channel-linked limiter. Nothing is recorded or stored.
 - **Per-app volume** gives each app below 100% a CoreAudio process tap (macOS 14.2 and
   later) that mutes it at the source, together with its helper processes (browser tabs,
-  Safari's WebKit process). One private aggregate device takes the taps as inputs and plays
-  them to the Mac's output at each app's volume. Apps at 100% are not touched. Audio runs only
-  while a turned-down app is playing, and stops 10 seconds after, so the Mac can still sleep.
-  If DeskHub quits, macOS removes the taps and every app plays as normal.
+  Safari's WebKit process). All simulators count as one app. One private aggregate device
+  takes the taps as inputs and plays them to the Mac's output at each app's volume. Apps at
+  100% are not touched. Audio runs only while a turned-down app is playing, and stops 10
+  seconds after, so the Mac can still sleep. If DeskHub quits, macOS removes the taps and
+  every app plays as normal.
 - **Apple display brightness** uses the private `DisplayServices` framework, which is the only
   interface a Studio Display offers. Re-test after macOS updates.
 - **DDC/CI** goes through the private `IOAVService` calls of the Apple Silicon display pipeline.

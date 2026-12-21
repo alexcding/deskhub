@@ -31,6 +31,42 @@ struct AudioAppGroupingTests {
     }
 }
 
+@Suite("Simulators")
+struct SimulatorsTests {
+    /// A process's arguments as `KERN_PROCARGS2` returns them.
+    private func procArgs(_ arguments: [String], _ environment: [String]) -> ArraySlice<UInt8> {
+        var bytes = withUnsafeBytes(of: Int32(arguments.count)) { Array($0) }
+        bytes += Array("/path/to/App".utf8) + [0, 0, 0, 0]
+        for string in arguments + environment { bytes += Array(string.utf8) + [0] }
+        return bytes[...]
+    }
+
+    @Test func environmentIsReadPastTheArguments() {
+        let environment = ProcessEnvironment.parse(procArgs(
+            ["App", "", "SIMULATOR_UDID=argument"], ["HOME=/Users/me", "FLAGS=a=b", "EMPTY="]))
+        #expect(environment == ["HOME": "/Users/me", "FLAGS": "a=b", "EMPTY": ""])
+        #expect(ProcessEnvironment.parse([]).isEmpty)
+        #expect(ProcessEnvironment.parse([1, 0, 0, 0, 65]).isEmpty)
+    }
+
+    @Test func processesWithASimulatorUDIDAreSimulated() {
+        #expect(Simulators.isSimulated(["SIMULATOR_UDID": "3D93"]))
+        #expect(!Simulators.isSimulated(["HOME": "/Users/me"]))
+        #expect(!Simulators.isSimulated(["SIMULATOR_UDID": ""]))
+    }
+
+    @Test func allSimulatorsShareOneApp() {
+        let apps = AudioApp.group([
+            AudioClientProcess(object: 1, isPlaying: false, app: Simulators.app),
+            AudioClientProcess(object: 2, isPlaying: true, app: Simulators.app),
+        ])
+        #expect(apps.map(\.id) == ["simulator"])
+        #expect(apps.first?.name == "Simulator")
+        #expect(apps.first?.processes == [1, 2])
+        #expect(apps.first?.isPlaying == true)
+    }
+}
+
 @MainActor
 @Suite("AppVolumesViewModel")
 struct AppVolumesViewModelTests {
