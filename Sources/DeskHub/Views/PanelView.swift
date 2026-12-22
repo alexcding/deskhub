@@ -832,8 +832,8 @@ private func pcStatusText(_ status: PCStatus) -> String {
 // MARK: - Sound tab
 
 /// One direction of the Sound tab: a pop-up of devices that sets the system default, the
-/// chosen device's mute and volume, then one-line links to its format (and, for outputs, auto
-/// switch), which are set in Settings.
+/// chosen device's mute and volume, then a one-line link to its format, set in Settings; for
+/// headphones DeskHub plays to, on the Headphones tab.
 private struct AudioDevicePicker: View {
     let model: AppViewModel
     let title: String
@@ -901,15 +901,19 @@ private struct AudioDevicePicker: View {
                         AudioVolumeControls(row: current)
                     }
                 }
-                // The format of headphones DeskHub plays to is on the Headphones tab.
-                if current != nil, !playsToHeadphones {
-                    Divider()
-                }
-                VStack(spacing: 0) {
-                    if let current, !playsToHeadphones {
-                        SettingsLinkRow(label: "Format", value: formatText(current)) {
-                            model.showSettings(.sound)
+                if playsToHeadphones {
+                    // Follows from the codec, which is chosen on the Headphones tab.
+                    if let rate = stream.sampleRate {
+                        Divider()
+                        SettingsLinkRow(label: "Format", value: formatText(rate: rate, depth: stream.bitDepth),
+                                        hint: "Opens the Headphones tab") {
+                            model.tab = .headphones
                         }
+                    }
+                } else if let current {
+                    Divider()
+                    SettingsLinkRow(label: "Format", value: formatText(rate: current.sampleRate, depth: current.bitDepth)) {
+                        model.showSettings(.sound)
                     }
                 }
             }
@@ -1017,16 +1021,17 @@ private struct AppIcon: View {
 }
 
 /// "48 kHz · 24-bit", or what is known of it.
-@MainActor
-private func formatText(_ row: AudioDeviceRowViewModel) -> String {
-    let parts = [row.sampleRate > 0 ? formatSampleRate(row.sampleRate) : nil, row.bitDepth?.name].compactMap(\.self)
+private func formatText(rate: Double, depth: AudioBitDepth?) -> String {
+    let parts = [rate > 0 ? formatSampleRate(rate) : nil, depth?.name].compactMap(\.self)
     return parts.isEmpty ? "–" : parts.joined(separator: " · ")
 }
 
-/// A one-line link to a setting: its name, its current value and a chevron. Opens Settings.
+/// A one-line link to a setting: its name, its current value and a chevron. Opens Settings, or
+/// where `hint` says.
 private struct SettingsLinkRow: View {
     let label: String
     let value: String
+    var hint = "Opens DeskHub Settings"
     let action: () -> Void
 
     var body: some View {
@@ -1036,11 +1041,11 @@ private struct SettingsLinkRow: View {
         }
         .buttonStyle(PressableStyle())
         .accessibilityLabel("\(label), \(value)")
-        .accessibilityHint("Opens DeskHub Settings")
+        .accessibilityHint(hint)
     }
 }
 
-/// Name, value and a chevron, for a line that opens Settings.
+/// Name, value and a chevron, for a line that opens a setting.
 private struct SettingsLinkLabel: View {
     let label: String
     let value: String
