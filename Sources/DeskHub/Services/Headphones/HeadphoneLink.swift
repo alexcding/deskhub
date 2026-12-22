@@ -78,6 +78,8 @@ final class BluetoothHeadphoneLink: HeadphoneLink {
     /// The maker's Bluetooth number, by address.
     private var makers: [String: Int] = [:]
     private var sessions: [ClassicSession] = []
+    /// For asking about links, also while there is no stream.
+    private var observer: ClassicSession?
     private var device: UUID?
     private var signalingSocket: L2CAPSocket?
     private var signaling: HeadphoneSignaling?
@@ -143,6 +145,9 @@ final class BluetoothHeadphoneLink: HeadphoneLink {
         close()
         hadHeadphones = false
         capabilities = []
+        // Again each time, in case bluetoothd was restarted.
+        observer?.invalidate()
+        observer = ClassicSession(label: "DeskHub")
         do {
             return try await connect(address: address, codec: codec, quality: quality)
         } catch {
@@ -228,7 +233,7 @@ final class BluetoothHeadphoneLink: HeadphoneLink {
         wantsStreaming = true
         sender.setOpen(true)
         Log.stream("headphones: streaming \(codec.name) at \(Int(stream.sampleRate)) Hz, endpoint \(signaling.endpoint), MTU \(media.outMTU), "
-            + "remote \(remote != nil), hands-free \(handsFree != nil)")
+            + "remote \(remote != nil), hands-free \(handsFree != nil), link \(linkState(address))")
         let traits = HeadphoneTraits(name: bluetooth.name ?? "", maker: maker(address: address), capabilities: nil)
         if traits.isHuawei { updateLowLatency() }
         logRate(of: sender)
@@ -248,21 +253,24 @@ final class BluetoothHeadphoneLink: HeadphoneLink {
         // The takeover may have failed before macOS let go of them.
         guard !Self.macOSHasAudio(address) else { return close() }
         func hasLink() -> Bool {
-            isLinked(address: address) || owner.linkState(forAddress: address.replacingOccurrences(of: "-", with: ":")) != 0
+            isConnected(address) || owner.linkState(forAddress: address.replacingOccurrences(of: "-", with: ":")) != 0
         }
         // Headphones that have left are not called back. If the takeover itself cut them off, they
         // are called once.
-        let tries = hasLink() ? 3 : hadHeadphones ? 0 : 1
+        let tries = hasLink() ? 2 : hadHeadphones ? 0 : 1
         guard tries > 0 else {
             Log.stream("headphones: the headphones have left")
             return close()
         }
-        // macOS connects its audio only when a link comes up, so drop this one first.
-        owner.cancelConnection(device)
-        await MainThread.wait(6) { !hasLink() }
-        for _ in 0..<tries where !Self.macOSHasAudio(address) {
+        for attempt in 0..<tries where !Self.macOSHasAudio(address) {
+            // macOS connects its audio only when a link comes up, so drop the one there is, each time:
+            // it may have come up without audio. The headphones get longer the second time. More tries
+            // are up to the caller: apps are silent meanwhile, and quitting waits for this.
+            owner.cancelConnection(device)
+            await MainThread.wait(6) { !hasLink() }
+            await MainThread.pause(Double(attempt))
             owner.connectDevice(device)
-            await MainThread.wait(6) { Self.macOSHasAudio(address) }
+            await MainThread.wait(attempt == 0 ? 6 : 8) { Self.macOSHasAudio(address) }
         }
         // Else the request stays, and gets them whenever they turn up.
         if !Self.macOSHasAudio(address), !hasLink() { owner.cancelConnection(device) }
@@ -277,8 +285,18 @@ final class BluetoothHeadphoneLink: HeadphoneLink {
         device = nil
     }
 
-    func isLinked(address: String) -> Bool {
+    /// IOBluetooth may take headphones for connected for seconds after they have gone; bluetoothd knows,
+    /// if it answers.
+    func isLinked(address: String) -> Bool { isConnected(address) && linkState(address) != 0 }
+
+    private func isConnected(_ address: String) -> Bool {
         IOBluetoothDevice(addressString: address)?.isConnected() ?? false
+    }
+
+    /// bluetoothd's own state: 0 without a link, 2 with one, -1 if not known.
+    private func linkState(_ address: String) -> Int64 {
+        guard let observer, observer.ready else { return -1 }
+        return observer.linkState(forAddress: address.replacingOccurrences(of: "-", with: ":"))
     }
 
     func maker(address: String) -> Int? {

@@ -109,8 +109,8 @@ final class HeadphonesViewModel: AssignsChanges {
 
     func refresh() {
         var found: [BluetoothHeadphones] = []
-        // While DeskHub has headphones, macOS doesn't list them.
-        if stream.isHolding, let held = stream.headphones, let address = stream.headphoneAddress {
+        // While DeskHub has headphones, macOS doesn't list them; nor if it connected them without sound.
+        if stream.isHolding || stream.lacksSound, let held = stream.headphones, let address = stream.headphoneAddress {
             found.append(BluetoothHeadphones(
                 id: address, uid: held.uid, name: held.name, codecs: codecs(for: address, name: held.name),
                 macOSCodec: macOSCodecs[address]?.name, codec: stream.hasHeadphones ? stream.codec?.name : nil,
@@ -145,7 +145,9 @@ final class HeadphonesViewModel: AssignsChanges {
         assign(\.headphones, found)
         // Connected after all, for example from the headphones themselves.
         let connected = Set(found.filter { $0.isConnected && $0.hasDetails }.map(\.id))
-        assign(\.connecting, connecting.filter { !($0.value == .failed && connected.contains($0.key)) })
+        // Or DeskHub plays to them already, whatever became of the request.
+        let playing = stream.hasHeadphones ? stream.headphoneAddress : nil
+        assign(\.connecting, connecting.filter { !($0.value == .failed && connected.contains($0.key)) && $0.key != playing })
         let away = bluetooth.paired().filter { !connected.contains($0.id) }
         assign(\.choices, (found.filter { connected.contains($0.id) }.map { HeadphoneChoice(id: $0.id, name: $0.name, isConnected: true) }
             + away.map { HeadphoneChoice(id: $0.id, name: $0.name, isConnected: false) })
@@ -218,9 +220,17 @@ final class HeadphonesViewModel: AssignsChanges {
             stream.resume()
         } else if let device = output(id) {
             use(device)
+        } else if stream.lacksSound, stream.headphoneAddress == id {
+            stream.retry()
         } else {
             asked = PairedHeadphones(id: id, name: choices.first { $0.id == id }?.name ?? selected?.name ?? id)
-            connect(id)
+            if isGivingBack(id) {
+                // On their way to macOS; connecting them here too would cut that off.
+                connecting[id] = .underWay
+                useOnceThere(id)
+            } else {
+                connect(id)
+            }
         }
         refresh()
     }
@@ -256,15 +266,19 @@ final class HeadphonesViewModel: AssignsChanges {
         }
     }
 
+    private func isGivingBack(_ address: String) -> Bool {
+        stream.state == .handingBack && stream.headphoneAddress == address
+    }
+
     private func useOnceThere(_ address: String, check: Int = 1) {
         if asked?.id != address {
             connecting[address] = nil  // another pair was chosen meanwhile
-        } else if stream.isHolding, stream.headphoneAddress == address {
+        } else if stream.isHolding, stream.headphoneAddress == address, !isGivingBack(address) {
             connecting[address] = nil  // auto switch was faster, and DeskHub plays to them already
         } else if let device = output(address) {
             connecting[address] = nil
             use(device)
-        } else if check < Self.audioChecks {
+        } else if check < Self.audioChecks || isGivingBack(address) {
             return runAfter(Self.audioInterval) { [weak self] in self?.useOnceThere(address, check: check + 1) }
         } else {
             connecting[address] = .failed

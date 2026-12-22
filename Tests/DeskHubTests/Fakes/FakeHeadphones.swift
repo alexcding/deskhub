@@ -87,6 +87,8 @@ final class FakeAudioRouter: SystemAudioRouting {
 final class FakeBluetoothHeadphones: BluetoothHeadphoneService {
     var pairedHeadphones: [PairedHeadphones] = []
     var answers = true
+    /// Never tells how a request went.
+    var isSilent = false
     /// Called when headphones answer, for the audio device macOS then makes.
     var onConnect: () -> Void = {}
     private(set) var asked: [String] = []
@@ -99,6 +101,6 @@ final class FakeBluetoothHeadphones: BluetoothHeadphoneService {
     func connect(address: String, done: @escaping @MainActor (Bool) -> Void) {
         asked.append(address)
         if answers { onConnect() }
-        done(answers)
+        if !isSilent { done(answers) }
     }
 }

@@ -30,7 +30,7 @@ if [[ "${1:-}" == "install" ]]; then
     # DeskHub leaves them disconnected.
     osascript -l JavaScript -e 'ObjC.import("AppKit");
         $.NSRunningApplication.runningApplicationsWithBundleIdentifier("local.deskhub.app").js.forEach(app => app.terminate)' >/dev/null || true
-    for _ in $(seq 150); do pgrep -x DeskHub >/dev/null || break; sleep 0.2; done
+    for _ in $(seq 225); do pgrep -x DeskHub >/dev/null || break; sleep 0.2; done
     pkill -x DeskHub || true
     rm -rf "$DEST"
     ditto "$APP" "$DEST"

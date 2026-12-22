@@ -94,6 +94,45 @@ struct HeadphonesViewModelTests {
         #expect(bluetooth.asked.isEmpty)  // only ever connects when told to
     }
 
+    @Test func isNotConnectingAnyMoreOnceItPlays() async {
+        disconnectAll()
+        stream.setCodec("l2hc", for: earbudsID)
+        bluetooth.isSilent = true
+        model.choose(earbudsID)
+        #expect(model.summary == "Connecting…")
+        audio.deviceList = [speakers, earbuds]
+        audio.defaultOutputUID = earbuds.uid
+        stream.devicesChanged()
+        await settle()
+        model.refresh()
+        #expect(stream.isActive && model.isInUse && model.connecting.isEmpty)
+        #expect(model.summary.hasPrefix("L2HC"))
+        await settle()
+    }
+
+    @Test func showsAPairMacOSConnectedWithoutSound() async {
+        link.openError = HeadphoneLinkError(message: "No.")
+        link.linked = true
+        link.onHandBack = {}
+        stream.setCodec("l2hc", for: earbudsID)
+        audio.defaultOutputUID = earbuds.uid
+        stream.outputChanged()
+        for _ in 0..<8 { await settle() }
+        model.refresh()
+        #expect(model.selected?.id == earbudsID && model.selected?.hasDetails == true)
+        #expect(model.selected.flatMap(model.status) == HeadphoneStreamViewModel.noSound)
+        model.choose(earbudsID)
+        #expect(stream.state == .handingBack && bluetooth.asked.isEmpty)
+        // Chosen again meanwhile: waits for that instead of connecting them a second time.
+        model.choose(earbudsID)
+        #expect(model.summary == "Connecting…" && bluetooth.asked.isEmpty)
+        link.openError = nil
+        link.onHandBack = { [audio, speakers, earbuds] in audio.deviceList = [speakers, earbuds] }
+        for _ in 0..<6 { await settle() }
+        model.refresh()
+        #expect(stream.isActive && model.connecting.isEmpty && bluetooth.asked.isEmpty)
+    }
+
     @Test func showsThePairInUse() {
         model.refresh()
         #expect(model.selected?.id == earbudsID && !model.isInUse)

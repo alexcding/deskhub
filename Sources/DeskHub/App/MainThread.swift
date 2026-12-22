@@ -31,15 +31,16 @@ enum MainThread {
         try? await Task.sleep(for: .seconds(seconds))
     }
 
-    /// Waits for `condition`, for `seconds` at most; returns whether it came true.
+    /// Waits for `condition`, for `seconds` at most, looking again after each `interval`; returns
+    /// whether it came true.
     @MainActor
     @discardableResult
-    static func wait(_ seconds: Double, until condition: () -> Bool) async -> Bool {
+    static func wait(_ seconds: Double, every interval: Double = 0.02, until condition: () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(seconds)
         while !condition() {
             // Cancelled, `pause` returns at once: this would spin.
             if Date() >= deadline || Task.isCancelled { return false }
-            await pause(0.02)
+            await pause(interval)
         }
         return true
     }

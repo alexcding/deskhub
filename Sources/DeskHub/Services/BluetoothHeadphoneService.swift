@@ -1,3 +1,4 @@
+import ClassicBluetooth
 import Foundation
 import IOBluetooth
 
@@ -23,16 +24,18 @@ enum BluetoothAddress {
 @MainActor
 protocol BluetoothHeadphoneService: AnyObject {
     func paired() -> [PairedHeadphones]
-    /// Connects paired headphones; `done` tells whether they answered. macOS sets up their audio
-    /// after that.
+    /// Connects paired headphones that macOS has no audio for; `done` tells whether they answered.
+    /// macOS sets up their audio after that.
     func connect(address: String, done: @escaping @MainActor (Bool) -> Void)
     func disconnect(address: String)
 }
 
 @MainActor
 final class LiveBluetoothHeadphoneService: BluetoothHeadphoneService {
-    /// Requests under way, kept until they are answered.
-    private var requests: Set<Request> = []
+    /// How long headphones get to answer.
+    private static let answerTime: TimeInterval = 12
+    /// bluetoothd's state for a device whose link is up.
+    private static let connected: Int64 = 2
 
     func paired() -> [PairedHeadphones] {
         (IOBluetoothDevice.pairedDevices() ?? []).compactMap { item in
@@ -44,37 +47,36 @@ final class LiveBluetoothHeadphoneService: BluetoothHeadphoneService {
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
+    /// Asks bluetoothd itself: IOBluetooth may take a pair for connected long after it has gone, and
+    /// not tell when it has connected.
     func connect(address: String, done: @escaping @MainActor (Bool) -> Void) {
-        guard let device = IOBluetoothDevice(addressString: address) else { return done(false) }
-        let request = Request()
-        request.onAnswer = { [weak self] status in
-            self?.requests.remove(request)
-            if status != kIOReturnSuccess { Log.write("bluetooth: connecting headphones failed, \(status)") }
-            done(status == kIOReturnSuccess)
+        Task {
+            let session = ClassicSession(label: "DeskHub")
+            defer { session.invalidate() }
+            let name = address.replacingOccurrences(of: "-", with: ":")
+            guard await MainThread.wait(3, until: { session.ready }), let device = session.lookupAddress(name) else {
+                Log.stream("bluetooth: connecting headphones failed, no answer")
+                return done(false)
+            }
+            // Connected without audio: macOS sets that up only when a connection comes up.
+            if session.linkState(forAddress: name) > 0 {
+                session.cancelConnection(device)
+                await MainThread.wait(6, every: 0.2) { session.linkState(forAddress: name) <= 0 }
+            }
+            session.connectDevice(device)
+            let answered = await MainThread.wait(Self.answerTime, every: 0.2) {
+                session.linkState(forAddress: name) == Self.connected
+            }
+            // Else the request stays, and gets them whenever they turn up.
+            if !answered { session.cancelConnection(device) }
+            Log.stream("bluetooth: headphones \(answered ? "connected" : "didn't answer")")
+            done(answered)
         }
-        requests.insert(request)
-        let status = device.openConnection(request)
-        if status != kIOReturnSuccess { request.answer(status) }
     }
 
     func disconnect(address: String) {
         guard let device = IOBluetoothDevice(addressString: address) else { return }
         let status = device.closeConnection()
         if status != kIOReturnSuccess { Log.write("bluetooth: disconnecting headphones failed, \(status)") }
-    }
-
-    /// The target IOBluetooth reports to, on the main thread.
-    private final class Request: NSObject {
-        var onAnswer: (@MainActor (IOReturn) -> Void)?
-
-        @objc func connectionComplete(_ device: IOBluetoothDevice?, status: IOReturn) {
-            MainActor.assumeIsolated { answer(status) }
-        }
-
-        @MainActor func answer(_ status: IOReturn) {
-            let handler = onAnswer
-            onAnswer = nil
-            handler?(status)
-        }
     }
 }

@@ -413,6 +413,123 @@ struct HeadphoneStreamViewModelTests {
         #expect(model.state == .active)
     }
 
+    /// The takeover fails, and macOS then connects the earbuds without sound, so they are no output.
+    private func strand() async {
+        link.openError = HeadphoneLinkError(message: "No.")
+        link.linked = true
+        link.onHandBack = {}
+        await activate()
+    }
+
+    /// From now on macOS gets their sound back.
+    private func unstrand() {
+        link.openError = nil
+        link.onHandBack = { [audio, speakers, earbuds] in
+            audio.deviceList = [speakers, earbuds]
+            audio.defaultOutputUID = "speakers"
+        }
+    }
+
+    @Test func getsHeadphonesBackThatMacOSConnectedWithoutSound() async {
+        await strand()
+        #expect(model.state == .waiting && model.lacksSound)
+        model.devicesChanged()  // some other device; doesn't end the tries
+        #expect(model.status(of: address) == "Trying L2HC again in a moment…")
+        unstrand()
+        await settle(3)
+        #expect(link.log == ["open 00-11-22-AA-BB-CC", "hand back", "hand back", "open 00-11-22-AA-BB-CC"])
+        #expect(model.isActive && !model.lacksSound)
+    }
+
+    @Test func saysSoWhenMacOSNeverGetsTheirSoundBack() async {
+        var pauses = 0
+        model.onPause = { pauses += 1 }
+        await strand()
+        await settle(2 * HeadphoneStreamViewModel.retryDelays.count)
+        #expect(model.state == .failed(HeadphoneStreamViewModel.noSound) && !router.isSilenced)
+        #expect(link.log.filter { $0 == "hand back" }.count == 1 + HeadphoneStreamViewModel.retryDelays.count)
+        #expect(pauses == 1)  // not what plays elsewhere by then
+        unstrand()
+        model.retry()
+        await settle(3)
+        #expect(model.isActive)
+    }
+
+    @Test func connectingStrandedHeadphonesByHandIsAFreshStart() async {
+        await strand()
+        await settle(2 * HeadphoneStreamViewModel.retryDelays.count)
+        link.openError = nil
+        connectEarbuds()
+        model.devicesChanged()
+        #expect(model.state == .waiting && !model.lacksSound)
+        await settle()
+        #expect(model.isActive)
+    }
+
+    @Test func strandedHeadphonesDoNotKeepAnotherPairWaiting() async {
+        await activate()
+        model.setCodec("ldac", for: othersAddress)
+        link.linked = true
+        link.onHandBack = { [audio, speakers, others] in audio.deviceList = [speakers, others] }
+        audio.deviceList = [speakers, others]
+        audio.defaultOutputUID = others.uid
+        model.devicesChanged()
+        model.outputChanged()
+        await settle(4)
+        #expect(model.isActive && model.headphoneAddress == othersAddress)
+        #expect(link.log.filter { $0 == "hand back" }.count == 1)
+    }
+
+    @Test func strandedHeadphonesConnectedByHandWhileAnotherPairPlaysAreNotLeftAlone() async {
+        await strand()
+        await settle(2 * HeadphoneStreamViewModel.retryDelays.count)
+        link.openError = nil
+        model.setCodec("ldac", for: othersAddress)
+        audio.deviceList = [speakers, others]
+        audio.defaultOutputUID = others.uid
+        model.devicesChanged()
+        await settle(2)
+        #expect(model.isActive && model.headphoneAddress == othersAddress)
+        link.onHandBack = { [audio, speakers, others, earbuds] in audio.deviceList = [speakers, others, earbuds] }
+        audio.deviceList = [speakers, earbuds]
+        model.devicesChanged()
+        audio.defaultOutputUID = earbuds.uid
+        clock.advance(100)
+        model.outputChanged()
+        await settle(4)
+        #expect(model.isActive && model.headphoneAddress == address)
+    }
+
+    @Test func quittingGetsStrandedHeadphonesBack() async {
+        await strand()
+        #expect(model.needsShutDown)
+        unstrand()
+        await model.shutDown()
+        #expect(model.state == .off && audio.defaultOutputUID == earbuds.uid)
+        #expect(link.log.filter { $0 == "hand back" }.count == 2)
+    }
+
+    @Test func anOutputChosenWhileTheyAreStrandedStays() async {
+        await strand()
+        unstrand()
+        audio.deviceList = [speakers, others]
+        audio.defaultOutputUID = others.uid
+        link.onHandBack = { [audio, speakers, others, earbuds] in audio.deviceList = [speakers, others, earbuds] }
+        model.outputChanged()
+        await settle(3)
+        #expect(audio.defaultOutputUID == others.uid && model.state == .waiting && !model.lacksSound)
+    }
+
+    @Test func choosingMacOSsCodecAlsoGetsStrandedHeadphonesBack() async {
+        await strand()
+        unstrand()
+        model.setCodec(nil, for: address)
+        await settle(2)
+        #expect(model.state == .waiting && !model.lacksSound)
+        #expect(audio.defaultOutputUID == earbuds.uid)
+        #expect(link.log == ["open 00-11-22-AA-BB-CC", "hand back", "hand back"])
+    }
+
     @Test func doesNotRepeatWhatCannotWork() async {
         link.openError = HeadphoneLinkError(message: "No L2HC.", isFinal: true)
         await activate()

@@ -146,16 +146,17 @@ private struct PressableStyle: ButtonStyle {
     }
 }
 
-/// A rounded pill button at least 36 pt tall.
+/// A rounded pill button at least 36 pt tall; compact, 24 pt, for beside a line of small text.
 private struct PillButtonStyle: ButtonStyle {
+    var isCompact = false
     @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.system(size: 13, weight: .semibold))
+            .font(.system(size: isCompact ? 12 : 13, weight: isCompact ? .medium : .semibold))
             .lineLimit(1)
-            .padding(.horizontal, 14)
-            .frame(minHeight: 36)
+            .padding(.horizontal, isCompact ? 10 : 14)
+            .frame(minHeight: isCompact ? 24 : 36)
             .foregroundStyle(Color.primary)
             .background(Palette.pill, in: .capsule)
             .contentShape(.capsule)
@@ -1170,7 +1171,7 @@ private struct HeadphonesHeader: View {
                 Spacer(minLength: 0)
                 if let button {
                     Button(button.title) { model.choose(button.id) }
-                        .buttonStyle(PillButtonStyle())
+                        .buttonStyle(PillButtonStyle(isCompact: true))
                         .fixedSize()
                 }
             }
@@ -1338,10 +1339,10 @@ private struct HeadphoneStatusRow: View {
             Spacer(minLength: 4)
             if isCurrent, case .failed = stream.state {
                 Button("Try Again") { stream.retry() }
-                    .buttonStyle(PillButtonStyle())
+                    .buttonStyle(PillButtonStyle(isCompact: true))
             } else if isCurrent, stream.state == .paused {
                 Button("Play Here") { stream.resume() }
-                    .buttonStyle(PillButtonStyle())
+                    .buttonStyle(PillButtonStyle(isCompact: true))
             }
         }
         .padding(.horizontal, 12)

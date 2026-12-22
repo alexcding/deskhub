@@ -85,6 +85,9 @@ final class HeadphoneStreamViewModel: AssignsChanges {
     /// How long after headphones are macOS's again to look whether it kept the volume it was told.
     static let volumeCheckTime: TimeInterval = 0.7
 
+    /// What to say of headphones that macOS keeps connecting without sound.
+    static let noSound = "macOS can't play to them. Put them in their case for a moment, then try again."
+
     /// How often to look whether a call on the headphones has ended.
     static let callCheckTime: TimeInterval = 5
     /// The waits before headphones are taken over again after a failure or a drop.
@@ -118,6 +121,9 @@ final class HeadphoneStreamViewModel: AssignsChanges {
     /// Headphones that failed; left to macOS until the next try, or else until they disconnect.
     @ObservationIgnored private var leftAlone: String?
     @ObservationIgnored private var failures = 0
+    /// Headphones macOS connected without sound when it got them back. They are no output then, so
+    /// nothing else would notice them.
+    @ObservationIgnored private var strandedAddress: String?
     @ObservationIgnored private var isAwaitingCallEnd = false
     @ObservationIgnored private var activeSince = Date.distantPast
     @ObservationIgnored private var lastVolumeSet = Date.distantPast
@@ -173,8 +179,14 @@ final class HeadphoneStreamViewModel: AssignsChanges {
     /// Whether the headphones are in DeskHub's hands, or on the way there or back.
     var isHolding: Bool { hasHeadphones || state == .connecting || state == .handingBack }
 
+    /// Whether `headphones` are connected but neither DeskHub nor macOS can play to them.
+    var lacksSound: Bool {
+        guard let strandedAddress, strandedAddress == headphoneAddress else { return false }
+        return isFree && isStranded(strandedAddress)
+    }
+
     /// Whether `shutDown` may have something to give back.
-    var needsShutDown: Bool { isHolding || droppedAddress != nil }
+    var needsShutDown: Bool { isHolding || droppedAddress != nil || (state == .waiting && lacksSound) }
 
     /// Whether DeskHub is to play to any headphones.
     var isEnabled: Bool { !choices.isEmpty }
@@ -250,6 +262,8 @@ final class HeadphoneStreamViewModel: AssignsChanges {
         }
         if hasHeadphones, address == headphoneAddress {
             giveBack(address, inUse: isActive || id != nil)
+        } else if lacksSound, address == headphoneAddress {
+            reconnect(address, inUse: true)
         } else {
             evaluate()  // an attempt under way notices at its end
         }
@@ -338,8 +352,16 @@ final class HeadphoneStreamViewModel: AssignsChanges {
             lastDeviceChange = now()
         }
         adoptOldSetting()
+        if let stranded = strandedAddress, state != .handingBack, macOSDevice(stranded) != nil {
+            strandedAddress = nil  // connected again by hand
+            if leftAlone == stranded { leftAlone = nil }
+            if case .failed = state, headphoneAddress == stranded {
+                failures = 0
+                state = .waiting
+            }
+        }
         // Once headphones that failed have disconnected, their next connection is a fresh start.
-        if let leftAlone, macOSDevice(leftAlone) == nil {
+        if let leftAlone, leftAlone != strandedAddress, macOSDevice(leftAlone) == nil {
             self.leftAlone = nil
             failures = 0
             if case .failed = state { state = .waiting }
@@ -413,9 +435,11 @@ final class HeadphoneStreamViewModel: AssignsChanges {
     }
 
     func retry() {
-        guard case .failed = state else { return }
+        let lacksSound = lacksSound
+        if !lacksSound { guard case .failed = state else { return } }
         leftAlone = nil
         failures = 0
+        if lacksSound, let address = headphoneAddress { return reconnect(address, inUse: true) }
         state = .waiting
         evaluate()
     }
@@ -427,6 +451,12 @@ final class HeadphoneStreamViewModel: AssignsChanges {
             droppedAddress = nil
             if isStranded(dropped) { await handBack(dropped, inUse: true) }
             router.route(to: nil)
+        }
+        if state == .waiting, lacksSound, let address = headphoneAddress {
+            state = .handingBack  // the next try won't come any more
+            await handBack(address, inUse: true, pausesIfGone: false)
+            state = .off
+            return
         }
         guard hasHeadphones, let address = headphoneAddress else { return }
         let wasActive = isActive
@@ -588,8 +618,22 @@ final class HeadphoneStreamViewModel: AssignsChanges {
     private func startOver(_ address: String, inUse: Bool = true) async {
         state = .handingBack
         await handBack(address, inUse: inUse)
+        guard !isStranded(address) else { return tryAgainLater(address, after: Self.noSound, inUse: inUse) }
         state = .waiting
         evaluate()
+    }
+
+    /// Has macOS connect stranded headphones again, and then looks what to play to.
+    private func reconnect(_ address: String, inUse: Bool) {
+        state = .handingBack
+        task = Task {
+            // The player was paused when they went; by now it may play elsewhere.
+            await handBack(address, inUse: inUse, pausesIfGone: false)
+            guard !isStranded(address) else { return tryAgainLater(address, after: Self.noSound, inUse: inUse) }
+            strandedAddress = nil
+            state = .waiting
+            evaluate()
+        }
     }
 
     /// Gives headphones back after a failure, to take them over again later.
@@ -597,6 +641,7 @@ final class HeadphoneStreamViewModel: AssignsChanges {
                         inUse: Bool = true) async {
         state = .handingBack
         await handBack(address, inUse: inUse)
+        guard !isStranded(address) else { return tryAgainLater(address, after: Self.noSound, inUse: inUse) }
         guard self.codec(for: address)?.id == codec.id else {
             // Another codec was chosen meanwhile, so that failure is of no interest any more.
             state = .waiting
@@ -616,11 +661,11 @@ final class HeadphoneStreamViewModel: AssignsChanges {
 
     /// Gives headphones back to macOS. Those in use stay the Mac's output; for others, the output
     /// stays what it is, though macOS may want to switch to headphones that connect.
-    private func handBack(_ address: String, inUse: Bool) async {
+    private func handBack(_ address: String, inUse: Bool, pausesIfGone: Bool = true) async {
         let before = audio.defaultDevice(input: false)
         await link.handBack(address: address)
         guard let device = macOSDevice(address) else {
-            if inUse { pauseThenLetSoundOut() } else { router.route(to: nil) }
+            if inUse, pausesIfGone { pauseThenLetSoundOut() } else { router.route(to: nil) }
             return
         }
         defer { router.route(to: nil) }  // once they are the output
@@ -635,9 +680,11 @@ final class HeadphoneStreamViewModel: AssignsChanges {
     }
 
     /// Leaves the headphones to macOS for a while and then takes them over again, or for good if
-    /// that has failed too often.
-    private func tryAgainLater(_ address: String, after message: String) {
+    /// that has failed too often. Stranded ones (see `strandedAddress`) macOS has to connect first.
+    private func tryAgainLater(_ address: String, after message: String, inUse: Bool = true) {
         leftAlone = address
+        strandedAddress = isStranded(address) ? address : nil
+        defer { evaluate() }  // another pair may be the output by now
         guard failures < Self.retryDelays.count else {
             state = .failed(message)
             return
@@ -646,12 +693,16 @@ final class HeadphoneStreamViewModel: AssignsChanges {
         failures += 1
         state = .waiting
         Log.stream("headphones: trying again in \(Int(delay)) s")
+        let output = audio.defaultDevice(input: false)?.uid
         runAfter(delay) { [weak self] in
             guard let self, self.leftAlone == address else { return }
             if case .failed = self.state { return }  // for good meanwhile
             // Also while another pair plays, or this one would stay left alone.
             self.leftAlone = nil
-            self.evaluate()
+            guard self.state == .waiting, self.lacksSound, self.strandedAddress == address,
+                  self.wantedOutput == nil else { return self.evaluate() }
+            // Another output chosen meanwhile stays the output.
+            self.reconnect(address, inUse: inUse && self.audio.defaultDevice(input: false)?.uid == output)
         }
     }
 
