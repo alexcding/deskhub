@@ -27,9 +27,9 @@
     <key>NSMicrophoneUsageDescription</key>
     <string>DeskHub plays the selected audio input through the selected output.</string>
     <key>NSAudioCaptureUsageDescription</key>
-    <string>DeskHub sets the volume of each app, and plays to Huawei headphones with L2HC, by passing the Mac's sound through DeskHub.</string>
+    <string>DeskHub sets the volume of each app, and plays to Bluetooth headphones with codecs of its own, by passing the Mac's sound through DeskHub.</string>
     <key>NSBluetoothAlwaysUsageDescription</key>
-    <string>DeskHub plays the Mac's sound to Huawei headphones with their L2HC codec.</string>
+    <string>DeskHub plays the Mac's sound to Bluetooth headphones with codecs macOS doesn't have.</string>
     <key>NSLocalNetworkUsageDescription</key>
     <string>DeskHub wakes your saved PCs, checks whether they are online, and talks to your Philips Hue bridge on the local network.</string>
     <key>NSBonjourServices</key>

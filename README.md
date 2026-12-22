@@ -15,16 +15,31 @@ macOS 26 or later.
 | --- | --- |
 | **Home** | The everyday controls in one place, grouped by Audio, Screen, Light and PC: speaker volume and mute, monitor brightness, lamp, and Wake buttons. |
 | **Sound** | Output and input pop-ups that set the Mac's defaults, with volume and mute, and the current format at a glance; then a volume slider for each app playing sound (simulators share one). Sample rate and bit depth are set in Settings → Sound. |
-| **Headphones** | Connected Bluetooth headphones: codec, bitrate, sample rate and battery, and a switch between AAC and L2HC for Huawei headphones. With L2HC, also the bitrate (Auto goes lower while Bluetooth is busy) and their low latency mode, for less delay. Its menu lists the paired headphones: choosing one connects it and plays to it. Auto switch makes them the output when they connect; when they leave, macOS chooses the next one. |
+| **Headphones** | Connected Bluetooth headphones: codec, bitrate, sample rate and battery, and a choice between macOS's codec and DeskHub's own: L2HC, LDAC, aptX HD, aptX, AAC 320 and SBC XQ. With those, also the bitrate (Auto goes lower while Bluetooth is busy) and the low latency mode of Huawei headphones, for less delay. Its menu lists the paired headphones: choosing one connects it and plays to it. Auto switch makes them the output when they connect; when they leave, macOS chooses the next one. |
 | **Displays** | Brightness for Apple displays (Studio Display) and for monitors that speak DDC/CI, and input buttons for DDC monitors. |
 | **Light Bar** | The BenQ iScreenBar: power, brightness and colour; switches for auto light, follow display, auto colour, sleep sync, auto tone, Hue sync, presence and video mode; and the preset. Presence, ambient light, modes and Hue are set in Settings → Light Bar. |
 | **PCs** | Saved PCs with an online/offline dot and a Wake button (Wake-on-LAN); they are added and edited in Settings → PCs. |
 
-**Huawei headphones** can play with their own L2HC codec (24-bit 48 kHz, up to 528 kbps) instead of
-AAC, over the Mac's built-in Bluetooth. Turn it on in the Headphones tab; it starts by itself when
-the headphones are connected to this Mac and are its output, and the volume keys then set their
-volume. Tested with the FreeClip 2. While it is on their microphone can't be used, and video may
-run slightly ahead of the sound.
+**Bluetooth headphones** can play with codecs macOS doesn't have, over the Mac's built-in Bluetooth:
+
+| Codec | Quality | For |
+| --- | --- | --- |
+| **L2HC** | 24-bit 48 kHz, up to 528 kbps | Huawei headphones |
+| **LDAC** | up to 24-bit 96 kHz, 330 to 990 kbps | Sony and many others |
+| **aptX HD** | 24-bit 48 kHz, 576 kbps | headphones with Qualcomm chips |
+| **aptX** | 16-bit 48 kHz, 384 kbps | the same, older ones too |
+| **AAC 320** | 48 kHz, up to 320 kbps | headphones that take more than macOS's 256 kbps |
+| **SBC XQ** | 16-bit 48 kHz, up to 492 kbps | most headphones; better than plain SBC |
+
+Choose one for a pair in the Headphones tab; it is remembered, and starts by itself when the
+headphones are connected to this Mac and are its output. The volume keys then set their volume.
+macOS doesn't tell which codecs a pair has, so DeskHub lists all it may have until you choose one
+the first time; then the headphones tell. If they get another later, for example LDAC turned on in
+their own app, choose any of DeskHub's codecs again to see it. While DeskHub plays to them, their
+microphone can't be used, and video may run slightly ahead of the sound.
+
+Tried on real headphones so far: L2HC, with the FreeClip 2. The other codecs' sound was checked with
+independent decoders, and connecting with simulated headphones.
 
 The keyboard's brightness keys change the display under the pointer (Apple displays and DDC
 monitors), with the system's brightness pop-up on that display. Works with Apple keyboards and
@@ -65,9 +80,9 @@ On first launch macOS asks for:
 - **Microphone**: macOS guards every audio input behind this permission, including line and
   digital inputs. DeskHub only passes audio from the input you choose to the output you choose.
 - **Local network**: used to send Wake-on-LAN packets and to see which saved PCs are online.
-- **System audio recording** (asked the first time you turn an app down or use L2HC): both
-  work by capturing sound and playing it back elsewhere. Nothing is recorded or stored.
-- **Bluetooth** (asked when you turn on L2HC): to send sound to the headphones.
+- **System audio recording** (asked the first time you turn an app down or choose one of
+  DeskHub's codecs): both work by capturing sound and playing it back elsewhere. Nothing is recorded or stored.
+- **Bluetooth** (asked when you choose one of DeskHub's codecs): to send sound to the headphones.
 
 ## How it works
 
@@ -81,13 +96,15 @@ On first launch macOS asks for:
   100% are not touched. Audio runs only while a turned-down app is playing, and stops 10
   seconds after, so the Mac can still sleep. If DeskHub quits, macOS removes the taps and
   every app plays as normal.
-- **L2HC** sends the Mac's sound to the headphones itself. A tap takes everything the Mac plays
+- **DeskHub's codecs** send the Mac's sound to the headphones without macOS. A tap takes everything the Mac plays
   (each app still at its own volume), and DeskHub encodes it and sends it over Bluetooth channels
   it opens through bluetoothd's private interface, after making macOS let go of the headphones'
   audio. The method and the channel code come from Blue Bloom. Re-test after macOS updates. If
-  anything fails, the headphones go back to macOS and AAC. Codecs are described in
-  `Services/L2HC/HeadphoneCodec.swift` (headphones they are for, bitrates, sample rate, encoder);
-  the stream and the Headphones tab follow that, so another codec is one more type there.
+  anything fails, the headphones go back to macOS and its codec. Each codec is one type in
+  `Services/Headphones/` that declares the headphones it is for, its bitrates and sample rates, and its
+  encoder; the stream and the Headphones tab follow that, so another codec is one more type.
+- **Its bitrates** fill Bluetooth packets: at 2 Mbps, the most a Mac uses, one holds 679 bytes, and
+  one byte more takes a second. LDAC at 990 kbps needs 70% of that link, so Auto begins at 660.
 - **AAC's bitrate** and the codec macOS chose come from bluetoothd's log, as macOS has no interface
   for them. It is read once each time headphones connect, and takes an administrator's account;
   without it they are just not shown. For AAC it is the highest bitrate, which varies with the sound.

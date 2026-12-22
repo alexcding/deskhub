@@ -18,13 +18,22 @@ final class Levels: Sendable {
     private let inputPeak = Atomic<UInt64>(0)
     private let outputRMS = Atomic<UInt64>(0)
     private let outputPeak = Atomic<UInt64>(0)
+    /// Uptime in ns when the input was last louder than -60 dB.
+    private let lastSound = Atomic<UInt64>(0)
 
     func publish(_ snapshot: Snapshot) {
         inputRMS.store(snapshot.inputRMS.bitPattern, ordering: .relaxed)
         inputPeak.store(snapshot.inputPeak.bitPattern, ordering: .relaxed)
         outputRMS.store(snapshot.outputRMS.bitPattern, ordering: .relaxed)
         outputPeak.store(snapshot.outputPeak.bitPattern, ordering: .relaxed)
+        if snapshot.inputPeak > 0.001 { lastSound.store(DispatchTime.now().uptimeNanoseconds, ordering: .relaxed) }
         sequence.add(1, ordering: .releasing)
+    }
+
+    /// Seconds since there was sound in the input.
+    var silence: TimeInterval {
+        let last = lastSound.load(ordering: .relaxed), now = DispatchTime.now().uptimeNanoseconds
+        return last == 0 ? .infinity : Double(now - min(now, last)) / 1e9
     }
 
     func snapshot() -> Snapshot {

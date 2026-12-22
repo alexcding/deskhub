@@ -26,7 +26,7 @@ echo "built $APP (signed: ${IDENTITY:-ad-hoc})"
 
 if [[ "${1:-}" == "install" ]]; then
     DEST="/Applications/DeskHub.app"
-    # Asks DeskHub to quit, so it first gives headphones playing L2HC back to macOS; a killed
+    # Asks DeskHub to quit, so it first gives headphones it plays to back to macOS; a killed
     # DeskHub leaves them disconnected.
     osascript -l JavaScript -e 'ObjC.import("AppKit");
         $.NSRunningApplication.runningApplicationsWithBundleIdentifier("local.deskhub.app").js.forEach(app => app.terminate)' >/dev/null || true

@@ -112,28 +112,30 @@ final class Settings {
         set { defaults.set(newValue, forKey: "autoSwitchOutputName") }
     }
 
-    /// Play to Huawei headphones with L2HC whenever they are the Mac's output.
+    /// L2HC for all Huawei headphones, as the first version with it had it. Replaced by
+    /// `headphoneCodecs` once DeskHub sees such a pair.
     var l2hcEnabled: Bool {
         get { defaults.bool(forKey: "l2hcEnabled") }
         set { defaults.set(newValue, forKey: "l2hcEnabled") }
     }
 
-    /// The headphones' volume (0...1) when last used with L2HC.
-    var l2hcVolume: Double {
-        get { defaults.object(forKey: "l2hcVolume") as? Double ?? 0.3 }
-        set { defaults.set(newValue, forKey: "l2hcVolume") }
-    }
-
-    /// Low latency mode for headphones playing L2HC; nil until the user has chosen.
-    var l2hcLowLatency: Bool? {
+    /// Low latency mode for headphones that have one; nil until the user has chosen.
+    var headphoneLowLatency: Bool? {
         get { defaults.object(forKey: "l2hcLowLatency") as? Bool }
         set { defaults.set(newValue, forKey: "l2hcLowLatency") }
     }
 
-    /// The codec DeskHub plays to headphones with; nil until the user has chosen one.
-    var headphoneCodec: String? {
-        get { defaults.string(forKey: "headphoneCodec") }
-        set { defaults.set(newValue, forKey: "headphoneCodec") }
+    /// The codec DeskHub plays with to each pair of headphones, by Bluetooth address; pairs that
+    /// play with macOS's own are left out.
+    var headphoneCodecs: [String: String] {
+        get { defaults.dictionary(forKey: "headphoneCodecs") as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: "headphoneCodecs") }
+    }
+
+    /// The codecs each pair has told DeskHub of, by address: that part of its endpoints' capabilities.
+    var headphoneCapabilities: [String: [[UInt8]]] {
+        get { (defaults.dictionary(forKey: "headphoneCapabilities") as? [String: [Data]] ?? [:]).mapValues { $0.map(Array.init) } }
+        set { defaults.set(newValue.mapValues { $0.map { Data($0) } }, forKey: "headphoneCapabilities") }
     }
 
     /// The bitrate choice of each codec, by codec; left out while it's the default.

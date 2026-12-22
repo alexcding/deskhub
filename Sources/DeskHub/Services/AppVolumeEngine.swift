@@ -32,6 +32,8 @@ final class AppVolumeEngine: AppVolumeService, SystemAudioRouting {
     static let maxRetryWait: TimeInterval = 60
 
     let levels = Levels()
+    /// What `listen` hears; apart from `levels`, which also tell whether a session has stalled.
+    private let heard = Levels()
     private(set) var access: AudioCaptureAccess
 
     private let settings: Settings
@@ -141,6 +143,13 @@ final class AppVolumeEngine: AppVolumeService, SystemAudioRouting {
         return Dictionary(others.map { ($0.object, $0.isPlaying) }, uniquingKeysWith: { a, _ in a })
     }
 
+    var silence: TimeInterval { min(levels.silence, heard.silence) }
+
+    func listen(for time: TimeInterval) {
+        guard access == .granted else { return }
+        SoundListener.listen(for: time, excluding: AudioProcesses.own.map { [$0] } ?? [], levels: heard)
+    }
+
     func requestAccess(_ done: @escaping @MainActor (Bool) -> Void) {
         AudioCapturePermission.requestAccess { [weak self] granted in
             self?.access = AudioCapturePermission.status
@@ -191,8 +200,9 @@ final class AppVolumeEngine: AppVolumeService, SystemAudioRouting {
         let running = AudioProcesses.current()
         let targets = apps(from: running).filter { wanted.contains($0.id) }
         guard !targets.isEmpty || sink != nil,
-              let output = AudioSystem.defaultDevice(input: false), output.outputChannels > 0,
-              !output.uid.hasPrefix(AudioSystem.aggregateUIDPrefix) else { return teardown() }
+              let current = AudioSystem.defaultDevice(input: false), current.outputChannels > 0,
+              !current.uid.hasPrefix(AudioSystem.aggregateUIDPrefix) else { return teardown() }
+        let output = sink == nil ? current : Self.clock(insteadOf: current)
         // With a sink, one more tap takes everything that isn't DeskHub or an app with its own tap.
         let own = AudioProcesses.own
         let others = running.filter { $0.object != own }
@@ -233,6 +243,16 @@ final class AppVolumeEngine: AppVolumeService, SystemAudioRouting {
         } else if session.isRunning, now.timeIntervalSince(session.lastPlaying) > Self.idleStop {
             session.stopIO()
         }
+    }
+
+    /// The device whose rate the sound for a sink is mixed at. One made for speech would take away
+    /// the highs, so another stands in for it; it stays silent.
+    private static func clock(insteadOf output: AudioDevice) -> AudioDevice {
+        guard AudioSystem.sampleRate(output.id) < 44100 else { return output }
+        return AudioSystem.devices().first {
+            $0.outputChannels > 0 && !$0.isVirtual && !$0.uid.hasPrefix(AudioSystem.aggregateUIDPrefix)
+                && BluetoothAddress.of(deviceUID: $0.uid) == nil && AudioSystem.sampleRate($0.id) >= 44100
+        } ?? output
     }
 
     /// Stops IO and removes every tap, so all apps play as normal again.
@@ -515,6 +535,9 @@ final class AppMixer: @unchecked Sendable {
     private let framesPerReport: Int
     /// Takes the mix in place of the output, which is then left silent.
     private let sink: (any SystemAudioSink)?
+    /// Where the mix for the sink is made: in stereo, whatever the output has.
+    private let mix: UnsafeMutablePointer<Float>?
+    private static let mixFrames = 16384
     /// The gain each tap ended the last buffer at.
     private let applied: UnsafeMutablePointer<Float>
 
@@ -526,6 +549,7 @@ final class AppMixer: @unchecked Sendable {
 
     init(gains: [AppGain], levels: Levels, sampleRate: Double, sink: (any SystemAudioSink)? = nil) {
         self.sink = sink
+        mix = sink == nil ? nil : .allocate(capacity: Self.mixFrames * 2)
         self.gains = gains
         self.levels = levels
         framesPerReport = max(1, Int((sampleRate > 0 ? sampleRate : 48000) / 10))
@@ -537,6 +561,7 @@ final class AppMixer: @unchecked Sendable {
 
     deinit {
         applied.deallocate()
+        mix?.deallocate()
     }
 
     func render(input: UnsafeMutableAudioBufferListPointer, output: UnsafeMutableAudioBufferListPointer) {
@@ -556,6 +581,12 @@ final class AppMixer: @unchecked Sendable {
             for channel in 0..<width where right == nil {
                 if left == nil { left = (samples + channel, width) } else { right = (samples + channel, width) }
             }
+        }
+        if let mix {
+            left = (mix, 2)
+            right = (mix + 1, 2)
+            frameCount = frameCount == Int.max ? 0 : min(frameCount, Self.mixFrames)
+            mix.update(repeating: 0, count: frameCount * 2)
         }
         guard let left, frameCount != Int.max, frameCount > 0 else { return }
 
@@ -593,14 +624,9 @@ final class AppMixer: @unchecked Sendable {
             outputSum += Double(l * l + r * r)
             outputPeak = max(outputPeak, abs(l), abs(r))
         }
-        if let sink {
-            let second = right ?? left
+        if let sink, let right {
             sink.push(left: left.samples, leftStride: left.stride,
-                      right: second.samples, rightStride: second.stride, count: frameCount)
-            for index in 0..<frameCount {
-                left.samples[index * left.stride] = 0
-                right?.samples[index * right!.stride] = 0
-            }
+                      right: right.samples, rightStride: right.stride, count: frameCount)
         }
         frames += frameCount
         if frames >= framesPerReport {

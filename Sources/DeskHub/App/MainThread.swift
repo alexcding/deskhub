@@ -24,4 +24,23 @@ enum MainThread {
         RunLoop.main.add(timer, forMode: .common)
         return timer
     }
+
+    /// Lets other work go on for a while.
+    @MainActor
+    static func pause(_ seconds: Double) async {
+        try? await Task.sleep(for: .seconds(seconds))
+    }
+
+    /// Waits for `condition`, for `seconds` at most; returns whether it came true.
+    @MainActor
+    @discardableResult
+    static func wait(_ seconds: Double, until condition: () -> Bool) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while !condition() {
+            // Cancelled, `pause` returns at once: this would spin.
+            if Date() >= deadline || Task.isCancelled { return false }
+            await pause(0.02)
+        }
+        return true
+    }
 }

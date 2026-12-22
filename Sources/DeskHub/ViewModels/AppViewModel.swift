@@ -15,9 +15,9 @@ final class AppViewModel: AssignsChanges {
     let sound: SoundViewModel
     /// Per-app volume, on the Sound tab.
     let appVolumes: AppVolumesViewModel
-    /// L2HC for Huawei headphones.
-    let l2hc: L2HCViewModel
-    /// Connected Bluetooth headphones and their codec.
+    /// DeskHub's own Bluetooth stream to headphones.
+    let headphoneStream: HeadphoneStreamViewModel
+    /// Connected Bluetooth headphones and their codecs.
     let headphones: HeadphonesViewModel
     let displays: DisplaysViewModel
     /// The monitor light bar; check `lightBar.isConnected` before showing its controls.
@@ -61,7 +61,7 @@ final class AppViewModel: AssignsChanges {
         redirector: any RedirectControlling,
         appVolumeService: any AppVolumeService,
         audioRouter: any SystemAudioRouting,
-        l2hcLink: any L2HCLink,
+        headphoneLink: any HeadphoneLink,
         audio: any AudioDeviceService = LiveAudioDeviceService(),
         displayService: any DisplayService = LiveDisplayService(),
         network: any PCNetworkService = LivePCNetworkService(),
@@ -92,8 +92,9 @@ final class AppViewModel: AssignsChanges {
             settings: settings, redirector: redirector, audio: audio, openPrivacySettings: openPrivacySettings)
         sound = SoundViewModel(audio: audio, settings: settings)
         appVolumes = AppVolumesViewModel(service: appVolumeService, now: now)
-        l2hc = L2HCViewModel(audio: audio, link: l2hcLink, router: audioRouter, settings: settings, now: now, runAfter: runAfter)
-        headphones = HeadphonesViewModel(audio: audio, l2hc: l2hc, sound: sound, bluetooth: bluetoothHeadphones,
+        headphoneStream = HeadphoneStreamViewModel(audio: audio, link: headphoneLink, router: audioRouter, settings: settings, now: now, runAfter: runAfter)
+        headphoneStream.onQuietReturn = { [weak sound] in sound?.expect($0) }
+        headphones = HeadphonesViewModel(audio: audio, stream: headphoneStream, sound: sound, bluetooth: bluetoothHeadphones,
                                          runAfter: runAfter, settings: settings, readMacOSCodecs: readMacOSCodecs,
                                          info: bluetoothAudioInfo)
         displays = DisplaysViewModel(settings: settings, service: displayService, now: now, runAfter: runAfter)
@@ -198,7 +199,7 @@ final class AppViewModel: AssignsChanges {
         sound.refresh()
         // Listing apps reads every audio process; only the Sound tab shows them.
         if tab == .sound { appVolumes.refresh() }
-        l2hc.refresh()
+        headphoneStream.refresh()
         if tab == .headphones { headphones.refresh() }
         displays.refresh()
         lightBar.refresh()

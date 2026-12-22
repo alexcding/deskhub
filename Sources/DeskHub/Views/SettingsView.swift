@@ -44,7 +44,7 @@ private struct SettingsSectionContent: View {
         case .general:
             GeneralSettings(model: model)
         case .sound:
-            SoundSettings(sound: model.sound, redirect: model.redirect)
+            SoundSettings(model: model, sound: model.sound, redirect: model.redirect)
         case .redirect:
             RedirectSettings(redirect: model.redirect)
         case .displays:
@@ -91,11 +91,17 @@ private struct GeneralSettings: View {
 // MARK: - Sound
 
 private struct SoundSettings: View {
+    let model: AppViewModel
     let sound: SoundViewModel
     let redirect: RedirectViewModel
 
     var body: some View {
         Form {
+            if model.headphoneStream.isEnabled && !model.brightnessKeysHaveAccess {
+                Section("Volume Keys") {
+                    AccessibilityAccessRow(purpose: "set the volume of headphones it plays to with the volume keys")
+                }
+            }
             DeviceFormatSection(title: "Output", row: sound.outputs.first(where: \.isDefault), redirect: redirect)
             DeviceFormatSection(title: "Input", row: sound.inputs.first(where: \.isDefault), redirect: redirect,
                                 footer: "For the Mac's current output and input, chosen on the panel's Sound tab. "
@@ -277,6 +283,24 @@ private func ceilingText(_ value: Double) -> String {
     return rounded < 0 ? "\u{2212}\(-rounded) dB" : "\(rounded) dB"
 }
 
+/// Says that macOS keeps the keys from DeskHub, with a button to allow them.
+private struct AccessibilityAccessRow: View {
+    let purpose: String
+
+    var body: some View {
+        LabeledContent {
+            Button("Open Accessibility Settings…") {
+                if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+                    NSWorkspace.shared.open(url)
+                }
+            }
+        } label: {
+            Text("DeskHub needs Accessibility access to \(purpose).")
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
 // MARK: - Displays
 
 private struct DisplaySettings: View {
@@ -289,16 +313,7 @@ private struct DisplaySettings: View {
             Section("Brightness Keys") {
                 Toggle("Adjust the display under the pointer", isOn: $model.brightnessKeysFollowPointer)
                 if model.brightnessKeysFollowPointer && !model.brightnessKeysHaveAccess {
-                    LabeledContent {
-                        Button("Open Accessibility Settings…") {
-                            if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-                                NSWorkspace.shared.open(url)
-                            }
-                        }
-                    } label: {
-                        Text("DeskHub needs Accessibility access to catch the brightness keys.")
-                            .foregroundStyle(.secondary)
-                    }
+                    AccessibilityAccessRow(purpose: "catch the brightness keys")
                 }
                 FootnoteText(text: "Hold Option and Shift for smaller steps. Works with the brightness keys of Apple keyboards and of keyboards that send F14 and F15 for brightness.")
             }

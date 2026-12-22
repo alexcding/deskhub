@@ -304,25 +304,27 @@ enum AudioSystem {
 
     /// A private aggregate device that plays to `output` and takes the given process taps as
     /// its input streams, after any input streams `output` has of its own. Each tap is
-    /// drift-compensated to the output's clock.
-    static func createTapAggregate(output: AudioDevice, tapUIDs: [String]) -> AudioDeviceID? {
-        let description: [String: Any] = [
+    /// drift-compensated to the output's clock. Without an `output` it only listens.
+    static func createTapAggregate(output: AudioDevice?, tapUIDs: [String]) -> AudioDeviceID? {
+        var description: [String: Any] = [
             kAudioAggregateDeviceNameKey: "DeskHub App Volume",
             kAudioAggregateDeviceUIDKey: "\(aggregateUIDPrefix)\(getpid())-\(UUID().uuidString)",
             kAudioAggregateDeviceIsPrivateKey: 1,
             kAudioAggregateDeviceIsStackedKey: 0,
-            kAudioAggregateDeviceMainSubDeviceKey: output.uid,
-            kAudioAggregateDeviceSubDeviceListKey: [[kAudioSubDeviceUIDKey: output.uid]],
             kAudioAggregateDeviceTapListKey: tapUIDs.map {
                 [kAudioSubTapUIDKey: $0, kAudioSubTapDriftCompensationKey: 1]
             },
             kAudioAggregateDeviceTapAutoStartKey: 1,
         ]
-        return makeAggregate(description)
+        if let output {
+            description[kAudioAggregateDeviceMainSubDeviceKey] = output.uid
+            description[kAudioAggregateDeviceSubDeviceListKey] = [[kAudioSubDeviceUIDKey: output.uid]]
+        }
+        return makeAggregate(description, hasOutput: output != nil)
     }
 
     /// Creates the aggregate device and waits (up to 3 s) for its input and output streams.
-    private static func makeAggregate(_ description: [String: Any]) -> AudioDeviceID? {
+    private static func makeAggregate(_ description: [String: Any], hasOutput: Bool = true) -> AudioDeviceID? {
         var aggregate = AudioDeviceID(0)
         guard AudioHardwareCreateAggregateDevice(description as CFDictionary, &aggregate) == noErr,
               aggregate != 0 else { return nil }
@@ -331,7 +333,7 @@ enum AudioSystem {
         let deadline = Date().addingTimeInterval(3)
         func ready() -> Bool {
             channelCount(aggregate, kAudioDevicePropertyScopeInput) > 0
-                && channelCount(aggregate, kAudioDevicePropertyScopeOutput) > 0
+                && (!hasOutput || channelCount(aggregate, kAudioDevicePropertyScopeOutput) > 0)
         }
         while Date() < deadline, !ready() {
             usleep(50_000)

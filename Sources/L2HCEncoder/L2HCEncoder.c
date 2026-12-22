@@ -1,20 +1,27 @@
-// A C port of open-l2hc (https://github.com/JngVedere/open-l2hc-v2, src/lib.rs, commit 661d806), an
-// independent L2HC 2.0 encoder in Rust; see THIRD-PARTY-NOTICES.md. The frame format is described in
-// that project's docs/bitstream.md.
+// An L2HC 2.0 encoder. The transform and writing began as a C port of open-l2hc
+// (https://github.com/JngVedere/open-l2hc-v2, src/lib.rs, commit 661d806); see THIRD-PARTY-NOTICES.md.
+// Unlike it, this gives each of the format's 32 bands its own depth, codes quiet ones with one bit per
+// value, and uses fractional gains: about 6 dB less noise at the same bitrate. The format is described
+// in open-l2hc's docs/bitstream.md and, for those, in docs/BITSTREAM_FORMAT.md of
+// https://github.com/darakcheeff/L2HC-native-linux.
 #include "L2HCEncoder.h"
 
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
-// Rounded as the original does, so its published checksums hold.
+// The same bytes whatever the compiler makes of it.
 #pragma STDC FP_CONTRACT OFF
 
-enum { N = L2HC_SAMPLES, M = N / 2, GROUPS = 8, HEADER = 21 + 2 * (32 * 5 + 6) };
+enum { N = L2HC_SAMPLES, M = N / 2, BANDS = 32, SILENT = 194, HEADER = 21 + 2 * (BANDS * 5 + 6) };
 
-/// The frequency groups' first bins (50 Hz each), and how much an error in each matters.
-static const int kEdges[GROUPS + 1] = { 0, 6, 26, 62, 112, 176, 256, 352, N };
-static const double kWeight[GROUPS] = { 0.75, 1.0, 1.4, 1.4, 0.8, 0.45, 0.2, 0.06 };
+/// The bands' first bins (50 Hz each): the format's band table 4.
+static const int kEdges[BANDS + 1] = {
+    0, 1, 2, 4, 6, 10, 14, 18, 26, 34, 42, 50, 62, 74, 86, 98, 112,
+    128, 144, 160, 176, 196, 216, 236, 256, 280, 304, 328, 352, 384, 416, 448, N,
+};
+/// How much an error matters, for every four bands.
+static const double kWeight[BANDS / 4] = { 0.75, 1.0, 1.4, 1.4, 0.8, 0.45, 0.2, 0.06 };
 
 // MARK: - Transform
 
@@ -104,9 +111,8 @@ static void dct_transform(const DCT4 *t, const float x[N], float out[N]) {
 
 // MARK: - Encoder
 
-typedef float Spectrum[2][N];
-
 struct L2HCEncoder {
+    /// The last block.
     float previous[2][N];
     float window[2 * N];
     DCT4 dct;
@@ -150,200 +156,134 @@ void l2hc_encoder_reset(L2HCEncoder *encoder) {
 
 void l2hc_encoder_destroy(L2HCEncoder *encoder) { free(encoder); }
 
-/// How a frame is coded: the step (2^gain), each group's bits per value (0 leaves it out) and the
-/// rounded magnitudes.
+
+/// A spectrum and what its bands cost, worked out as it's needed.
 typedef struct {
     const float (*spec)[N];
-    bool ms;
-    int gain;
-    uint8_t depth[2][GROUPS];
-    uint32_t mag[2][N];
+    /// Each band's peak is below 2^exponent.
+    int exponent[2][BANDS];
+    /// For steps 2^-8...2^23: values that aren't 0 (-1 until known) and the squared error. The last index
+    /// is 1 for bands with one bit per value.
+    int16_t count[2][BANDS][32][2];
+    double error[2][BANDS][32][2];
+    double energy[2][BANDS];
+} Bands;
+
+/// How a frame is coded.
+typedef struct {
+    int gain, frac;
+    /// For each band: its scale factor as written, bits per value (0 leaves it out) and step (2^step).
+    int8_t factor[2][BANDS], depth[2][BANDS], step[2][BANDS];
+    int bits;
+    double error;
 } Plan;
 
-static int groups_for_bytes(int bytes) { return bytes <= 400 ? 6 : bytes < 1200 ? 7 : 8; }
+static inline int width(int b) { return kEdges[b + 1] - kEdges[b]; }
 
-static int count_bits(const float (*spec)[N], int exponents[2][GROUPS], int groups, int gain) {
-    int used = HEADER;
-    float half = ldexpf(1, gain - 1);
+/// The rounded value, of up to 31 bits. Lone ones are rounded up a little later: it saves more than it costs.
+static inline uint32_t magnitude(float x, int depth, float scale) {
+    uint32_t q = (uint32_t)(fabsf(x) * scale + (depth == 1 ? 0.375f : 0.5f)), limit = (UINT32_C(1) << depth) - 1;
+    return q < limit ? q : limit;
+}
+
+static void bands_init(Bands *b, const float (*spec)[N]) {
+    b->spec = spec;
+    memset(b->count, -1, sizeof b->count);
     for (int ch = 0; ch < 2; ch++)
-        for (int g = 0; g < groups; g++) {
-            int d = exponents[ch][g] - gain;
-            if (d < 3) continue;
-            used += d * (kEdges[g + 1] - kEdges[g]);
-            for (int k = kEdges[g]; k < kEdges[g + 1]; k++) used += fabsf(spec[ch][k]) >= half;
-        }
-    return used;
-}
-
-/// Fills in `p` for a gain; returns the bits it takes.
-static int quantize(Plan *p, const float (*spec)[N], bool ms, int exponents[2][GROUPS], int groups, int gain) {
-    memset(p, 0, sizeof *p);
-    p->spec = spec;
-    p->ms = ms;
-    p->gain = gain;
-    int used = HEADER;
-    float step = ldexpf(1, -gain);
-    for (int ch = 0; ch < 2; ch++)
-        for (int g = 0; g < groups; g++) {
-            int d = exponents[ch][g] - gain;
-            if (d < 3) continue;
-            p->depth[ch][g] = (uint8_t)d;
-            used += d * (kEdges[g + 1] - kEdges[g]);
-            uint32_t limit = (UINT32_C(1) << d) - 1;
-            for (int k = kEdges[g]; k < kEdges[g + 1]; k++) {
-                uint32_t q = (uint32_t)roundf(fabsf(spec[ch][k]) * step);
-                p->mag[ch][k] = q < limit ? q : limit;
-                used += p->mag[ch][k] != 0;
-            }
-        }
-    return used;
-}
-
-typedef struct {
-    double score;
-    int group, ch, depth, bits;
-} Candidate;
-
-/// Sorts by score, then by the group's and channel's `tie` order (1 ascending, -1 descending).
-static void sort_candidates(Candidate *list, int count, int order, int tie) {
-    for (int i = 1; i < count; i++) {
-        Candidate c = list[i];
-        int j = i;
-        for (; j > 0; j--) {
-            Candidate o = list[j - 1];
-            bool before = c.score != o.score ? (c.score < o.score) == (order > 0)
-                : c.group != o.group ? (c.group < o.group) == (tie > 0) : (c.ch < o.ch) == (tie > 0);
-            if (!before) break;
-            list[j] = o;
-        }
-        list[j] = c;
-    }
-}
-
-static inline double square(double x) { return x * x; }
-
-/// Takes a bit per value from the groups where it hurts least, until the plan fits.
-static int trim_groups(Plan *finer, const Plan *base, int groups, int used, int budget) {
-    double step = ldexp(1, finer->gain);
-    Candidate list[2 * GROUPS];
-    int count = 0;
-    for (int ch = 0; ch < 2; ch++)
-        for (int g = 0; g < groups; g++) {
-            int d = finer->depth[ch][g], less;
-            if (d >= 4) less = d - 1;
-            else if (d == 3 && base->depth[ch][g] == 0) less = 0;
-            else continue;
-            uint32_t limit = (UINT32_C(1) << less) - 1;
-            double peak = 0, old_error = 0, new_error = 0;
-            int saved = (d - less) * (kEdges[g + 1] - kEdges[g]);
-            for (int k = kEdges[g]; k < kEdges[g + 1]; k++) {
-                double x = fabsf(finer->spec[ch][k]);
-                uint32_t q = finer->mag[ch][k], clipped = q < limit ? q : limit;
-                peak = fmax(peak, x);
-                saved += q != 0 && clipped == 0;
-                old_error += square(x - q * step);
-                new_error += square(x - clipped * step);
-            }
-            // Never clip a peak by more than 3%.
-            if (less > 0 && peak * 0.97 > limit * step) continue;
-            list[count++] = (Candidate){ kWeight[g] * (new_error - old_error) / saved, g, ch, less, saved };
-        }
-    sort_candidates(list, count, 1, -1);
-    for (int i = 0; i < count && used > budget; i++) {
-        Candidate c = list[i];
-        uint32_t limit = (UINT32_C(1) << c.depth) - 1;
-        finer->depth[c.ch][c.group] = (uint8_t)c.depth;
-        for (int k = kEdges[c.group]; k < kEdges[c.group + 1]; k++)
-            if (finer->mag[c.ch][k] > limit) finer->mag[c.ch][k] = limit;
-        used -= c.bits;
-    }
-    return used;
-}
-
-/// Spends spare bits on quiet groups that were left out, the most useful first.
-static void promote_groups(Plan *p, int exponents[2][GROUPS], int groups, int remaining) {
-    double step = ldexp(1, p->gain);
-    Candidate list[2 * GROUPS];
-    int count = 0;
-    for (int ch = 0; ch < 2; ch++)
-        for (int g = 0; g < groups; g++) {
-            int d = exponents[ch][g] - p->gain;
-            if (p->depth[ch][g] != 0 || d < 0 || d > 2) continue;
-            int cost = 3 * (kEdges[g + 1] - kEdges[g]);
-            double benefit = 0;
-            for (int k = kEdges[g]; k < kEdges[g + 1]; k++) {
-                double x = fabsf(p->spec[ch][k]), q = fmin(round(x / step), 7);
-                cost += q != 0;
-                benefit += x * x - square(x - q * step);
-            }
-            if (benefit > 0 && cost <= remaining)
-                list[count++] = (Candidate){ kWeight[g] * benefit / cost, g, ch, 3, cost };
-        }
-    sort_candidates(list, count, -1, 1);
-    for (int i = 0; i < count; i++) {
-        Candidate c = list[i];
-        if (c.bits > remaining) continue;
-        remaining -= c.bits;
-        p->depth[c.ch][c.group] = 3;
-        for (int k = kEdges[c.group]; k < kEdges[c.group + 1]; k++)
-            p->mag[c.ch][k] = (uint32_t)fmin(round(fabsf(p->spec[c.ch][k]) / step), 7);
-    }
-}
-
-static double plan_error(const Plan *p, int groups) {
-    double step = ldexp(1, p->gain), error = 0;
-    for (int g = 0; g < groups; g++) {
-        double sum = 0;
-        for (int ch = 0; ch < 2; ch++)
-            for (int k = kEdges[g]; k < kEdges[g + 1]; k++) sum += square(fabsf(p->spec[ch][k]) - p->mag[ch][k] * step);
-        error += sum * kWeight[g];
-    }
-    return error;
-}
-
-/// The best plan found that fits in `bytes`; false if none does.
-static bool make_plan(Plan *best, const float (*spec)[N], bool ms, int bytes, int groups) {
-    int exponents[2][GROUPS];
-    for (int ch = 0; ch < 2; ch++)
-        for (int g = 0; g < GROUPS; g++) {
+        for (int i = 0; i < BANDS; i++) {
             float peak = 0;
-            for (int k = kEdges[g]; g < groups && k < kEdges[g + 1]; k++) peak = fmaxf(peak, fabsf(spec[ch][k]));
-            int exponent = peak > 0 ? (int)floorf(log2f(peak)) + 1 : -8;
-            exponents[ch][g] = exponent < -8 ? -8 : exponent > 23 ? 23 : exponent;
+            double energy = 0;
+            for (int k = kEdges[i]; k < kEdges[i + 1]; k++) {
+                peak = fmaxf(peak, fabsf(spec[ch][k]));
+                energy += (double)spec[ch][k] * spec[ch][k];
+            }
+            int exponent = -8;
+            if (peak > 0) frexpf(peak, &exponent);
+            b->exponent[ch][i] = exponent < -8 ? -8 : exponent > 23 ? 23 : exponent;
+            b->energy[ch][i] = energy;
         }
-    int budget = bytes * 8, low = -8, high = 23;
-    while (low < high) {
-        int gain = low + (high - low) / 2;
-        if (count_bits(spec, exponents, groups, gain) <= budget) high = gain;
-        else low = gain + 1;
+}
+
+static void measure(Bands *b, int ch, int i, int step, int depth) {
+    int one = depth == 1;
+    if (b->count[ch][i][step + 8][one] >= 0) return;
+    float scale = ldexpf(1, -step), size = ldexpf(1, step);
+    int count = 0;
+    double error = 0;
+    for (int k = kEdges[i]; k < kEdges[i + 1]; k++) {
+        float x = b->spec[ch][k];
+        uint32_t q = magnitude(x, depth, scale);
+        count += q != 0;
+        double e = fabsf(x) - (double)q * size;
+        error += e * e;
     }
-    int used = quantize(best, spec, ms, exponents, groups, low);
-    if (used > budget) return false;
-    if (best->gain <= 20) promote_groups(best, exponents, groups, budget - used);
-    if (best->gain > -8) {
-        Plan finer;
-        used = quantize(&finer, spec, ms, exponents, groups, low - 1);
-        if (used > budget) used = trim_groups(&finer, best, groups, used, budget);
-        if (used <= budget) {
-            if (finer.gain <= 20) promote_groups(&finer, exponents, groups, budget - used);
-            if (plan_error(&finer, groups) < plan_error(best, groups)) *best = finer;
+    b->count[ch][i][step + 8][one] = (int16_t)count;
+    b->error[ch][i][step + 8][one] = error;
+}
+
+/// Plans a frame with a step of 2^gain, one coarser for the highest `frac` eighths of what's coded.
+static bool layout(Plan *p, Bands *b, int cutoff, int gain, int frac) {
+    p->gain = gain;
+    p->frac = frac;
+    p->bits = HEADER;
+    p->error = 0;
+    for (int ch = 0; ch < 2; ch++) {
+        int active = 0;
+        for (int i = 0; i < BANDS; i++) {
+            int factor = i < cutoff ? b->exponent[ch][i] : -8, depth = factor - gain;
+            p->depth[ch][i] = (int8_t)(depth > 0 ? depth : 0);
+            p->factor[ch][i] = (int8_t)(depth > 0 ? factor : -8);
+            p->step[ch][i] = (int8_t)gain;
+            if (depth > 0) active += width(i);
+        }
+        int coarser = active * frac >> 3;
+        for (int i = BANDS - 1; i >= 0 && coarser > 0; i--)
+            if (p->depth[ch][i] > 0) {
+                p->depth[ch][i]--;
+                p->step[ch][i]++;
+                coarser -= width(i);
+            }
+        for (int i = 0; i < BANDS; i++) {
+            // Two bits per value come only in Huffman codes. Three don't have to.
+            if (p->depth[ch][i] == 2) {
+                if (p->factor[ch][i] == 23) return false;
+                p->factor[ch][i]++;
+                p->depth[ch][i]++;
+            }
+            int depth = p->depth[ch][i];
+            double error = b->energy[ch][i];
+            if (depth > 0) {
+                measure(b, ch, i, p->step[ch][i], depth);
+                p->bits += width(i) * depth + b->count[ch][i][p->step[ch][i] + 8][depth == 1];
+                error = b->error[ch][i][p->step[ch][i] + 8][depth == 1];
+            }
+            p->error += error * kWeight[i / 4];
         }
     }
     return true;
 }
 
-/// A plan's error in the left and right channels, so both stereo modes compare fairly.
-static double stereo_error(const Plan *p, const float (*lr)[N], int groups) {
-    double step = ldexp(1, p->gain), error = 0;
-    for (int g = 0; g < groups; g++) {
-        double sum = 0;
-        for (int k = kEdges[g]; k < kEdges[g + 1]; k++) {
-            double a = copysign(p->mag[0][k] * step, p->spec[0][k]), b = copysign(p->mag[1][k] * step, p->spec[1][k]);
-            sum += square((p->ms ? a + b : a) - lr[0][k]) + square((p->ms ? a - b : b) - lr[1][k]);
+/// The plan with the least error that fits; false if none does.
+static bool make_plan(Plan *best, Bands *b, int budget, int cutoff) {
+    bool found = false;
+    int gain = 23;
+    for (int frac = 0; frac < 8; frac++) {
+        Plan p, fit;
+        bool fits = false;
+        // A coarser step for more of the bands never needs a higher gain.
+        for (int g = gain; g >= -8; g--) {
+            if (!layout(&p, b, cutoff, g, frac)) continue;
+            if (p.bits > budget) break;
+            fit = p;
+            fits = true;
+            gain = g;
         }
-        error += sum * kWeight[g];
+        if (fits && (!found || fit.error < best->error)) {
+            *best = fit;
+            found = true;
+        }
     }
-    return error;
+    return found;
 }
 
 // MARK: Writing
@@ -366,47 +306,57 @@ static void put(Writer *w, uint32_t value, int n) {
 }
 
 /// The plan is known to fit.
-static void write_plan(const Plan *p, uint8_t *out, int bytes) {
+static void write_plan(const Plan *p, const float (*spec)[N], bool ms, uint8_t *out, int bytes) {
     memset(out, 0, (size_t)bytes);
     Writer w = { out, 0, 0 };
     put(&w, 0x2E, 7);
-    put(&w, p->ms, 2);  // not low bitrate, then the stereo mode
+    put(&w, ms, 2);  // not low bitrate, then the stereo mode
     put(&w, (uint32_t)(p->gain + 8), 5);
-    put(&w, 0, 3);      // no fractional gain
-    put(&w, 4, 3);      // band table
-    put(&w, 0, 1);      // absolute scale factors
+    put(&w, (uint32_t)p->frac, 3);
+    put(&w, 4, 3);   // band table
+    put(&w, 0, 1);   // absolute scale factors
     for (int ch = 0; ch < 2; ch++)
-        for (int g = 0; g < GROUPS; g++)
-            for (int i = 0; i < 4; i++) put(&w, p->depth[ch][g] ? (uint32_t)(p->gain + 8 + p->depth[ch][g]) : 0, 5);
-    put(&w, 3, 6);      // tuple tables 0, 0, 3 for each channel
+        for (int i = 0; i < BANDS; i++) put(&w, (uint32_t)(p->factor[ch][i] + 8), 5);
+    put(&w, 3, 6);   // code tables 0, 0, 3 for each channel: the ones that change nothing
     put(&w, 3, 6);
     for (int ch = 0; ch < 2; ch++) {
-        // The top three bits of every value, then the rest, then the signs.
-        for (int high = 1; high >= 0; high--)
-            for (int g = 0; g < GROUPS; g++) {
-                int d = p->depth[ch][g];
-                for (int k = kEdges[g]; d && k < kEdges[g + 1]; k++)
-                    if (high) put(&w, p->mag[ch][k] >> (d - 3), 3);
-                    else put(&w, p->mag[ch][k], d - 3);
+        uint32_t mag[N] = { 0 };
+        for (int i = 0; i < BANDS; i++) {
+            float scale = ldexpf(1, -p->step[ch][i]);
+            for (int k = kEdges[i]; p->depth[ch][i] && k < kEdges[i + 1]; k++) mag[k] = magnitude(spec[ch][k], p->depth[ch][i], scale);
+        }
+        // Every value's top three bits, then the rest, then the bands with one bit, then the signs.
+        for (int pass = 0; pass < 3; pass++)
+            for (int i = 0; i < BANDS; i++) {
+                int d = p->depth[ch][i];
+                if (pass == 2 ? d != 1 : d < 3) continue;
+                for (int k = kEdges[i]; k < kEdges[i + 1]; k++)
+                    if (pass == 0) put(&w, mag[k] >> (d - 3), 3);
+                    else put(&w, mag[k], pass == 1 ? d - 3 : 1);
             }
         for (int k = 0; k < N; k++)
-            if (p->mag[ch][k]) put(&w, p->spec[ch][k] > 0, 1);
+            if (mag[k]) put(&w, spec[ch][k] > 0, 1);
     }
     if (w.count) *w.out = (uint8_t)(w.bits << (8 - w.count));
 }
+
+/// How many bands to code: up to 17.6 kHz at 320 kbps and less, else all.
+static int cutoff_for(int bytes) { return bytes <= 400 ? 28 : BANDS; }
 
 bool l2hc_encoder_encode(L2HCEncoder *e, const float *pcm, int bytes, uint8_t *out) {
     if (bytes < L2HC_MIN_BYTES || bytes > L2HC_MAX_BYTES) return false;
     for (int i = 0; i < 2 * N; i++)
         if (!isfinite(pcm[i])) return false;
-    float current[2][N];
-    Spectrum lr, ms;
+    float current[2][N], lr[2][N], ms[2][N];
     for (int ch = 0; ch < 2; ch++) {
         float x[2 * N], folded[N];
         for (int i = 0; i < N; i++) {
             current[ch][i] = fminf(fmaxf(pcm[2 * i + ch], -1), 1) * 8388608;
-            x[i] = e->previous[ch][i] * e->window[i];
-            x[N + i] = current[ch][i] * e->window[N + i];
+        }
+        // The window's last SILENT values are 0: what they would wait for (4 ms) needn't be there yet.
+        for (int i = 0; i < 2 * N; i++) {
+            int at = i - (N - SILENT);
+            x[i] = at >= N || at < -N ? 0 : (at < 0 ? e->previous[ch][at + N] : current[ch][at]) * e->window[i];
         }
         for (int i = 0; i < N / 2; i++) {
             folded[i] = -x[3 * N / 2 - 1 - i] - x[3 * N / 2 + i];
@@ -418,14 +368,19 @@ bool l2hc_encoder_encode(L2HCEncoder *e, const float *pcm, int bytes, uint8_t *o
         ms[0][k] = (lr[0][k] + lr[1][k]) * 0.5f;
         ms[1][k] = (lr[0][k] - lr[1][k]) * 0.5f;
     }
-    int groups = groups_for_bytes(bytes);
+    Bands sides, sums;
+    bands_init(&sides, lr);
+    bands_init(&sums, ms);
     Plan independent, joint;
-    if (!make_plan(&independent, lr, false, bytes, groups) || !make_plan(&joint, ms, true, bytes, groups)) return false;
-    double lr_error = stereo_error(&independent, lr, groups), ms_error = stereo_error(&joint, lr, groups);
+    int cutoff = cutoff_for(bytes);
+    if (!make_plan(&independent, &sides, bytes * 8, cutoff) || !make_plan(&joint, &sums, bytes * 8, cutoff)) return false;
+    // An error in mid or side is in both left and right.
+    double lr_error = independent.error, ms_error = 2 * joint.error;
     // Switch modes only for a clear gain.
     bool use_ms = e->last_ms < 0 ? ms_error < lr_error
         : e->last_ms ? lr_error > 0 && lr_error >= 0.95 * ms_error : ms_error < 0.95 * lr_error;
-    write_plan(use_ms ? &joint : &independent, out, bytes);
+    const Plan *p = use_ms ? &joint : &independent;
+    write_plan(p, use_ms ? ms : lr, use_ms, out, bytes);
     e->last_ms = use_ms;
     memcpy(e->previous, current, sizeof current);
     return true;

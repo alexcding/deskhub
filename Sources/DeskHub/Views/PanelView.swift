@@ -549,7 +549,7 @@ private struct TabContent: View {
         VStack(alignment: .leading, spacing: 14) {
             switch model.tab {
             case .home:
-                AudioGroup(sound: model.sound, l2hc: model.l2hc)
+                AudioGroup(sound: model.sound, stream: model.headphoneStream)
                 ScreenGroup(displays: model.displays.displays)
                 LightGroup(lightBar: model.lightBar)
                 PCGroup(pcs: model.pcs)
@@ -642,12 +642,12 @@ private struct NeutralSwitchStyle: ToggleStyle {
 /// AUDIO: the default output's volume. The redirect is switched and set up in Settings → Redirect.
 private struct AudioGroup: View {
     let sound: SoundViewModel
-    let l2hc: L2HCViewModel
+    let stream: HeadphoneStreamViewModel
 
     var body: some View {
-        if l2hc.isActive {
+        if stream.isActive {
             GroupSection(title: "Audio", joined: true) {
-                L2HCVolumeControls(l2hc: l2hc)
+                HeadphoneVolumeControls(stream: stream)
                     .padding(.horizontal, 12)
                     .frame(minHeight: 44)
                     .tile()
@@ -838,7 +838,7 @@ private struct AudioDevicePicker: View {
     let model: AppViewModel
     let title: String
     let rows: [AudioDeviceRowViewModel]
-    /// Outputs include headphones playing L2HC, which macOS doesn't list.
+    /// Outputs include the headphones DeskHub plays to, which macOS doesn't list.
     var isOutput = false
 
     private var sound: SoundViewModel { model.sound }
@@ -847,13 +847,26 @@ private struct AudioDevicePicker: View {
         rows.first(where: \.isDefault)
     }
 
+    private var stream: HeadphoneStreamViewModel { model.headphoneStream }
+
+    /// The headphones DeskHub has or is connecting, unless macOS lists them.
+    private var held: RememberedDevice? {
+        guard isOutput, stream.hasHeadphones || stream.state == .connecting, let held = stream.headphones,
+              !rows.contains(where: { $0.id == held.uid }) else { return nil }
+        return held
+    }
+
+    private var playsToHeadphones: Bool { isOutput && stream.takesSound }
+
     private var selection: Binding<String> {
         Binding {
-            current?.id ?? ""
+            (playsToHeadphones ? stream.headphones?.uid : nil) ?? current?.id ?? ""
         } set: { id in
-            if let row = rows.first(where: { $0.id == id }) {
-                // Choosing an output by hand moves the sound there from headphones playing L2HC.
-                if isOutput { model.l2hc.pause() }
+            if isOutput, stream.hasHeadphones || stream.state == .connecting, id == stream.headphones?.uid {
+                stream.resume()
+            } else if let row = rows.first(where: { $0.id == id }) {
+                // Choosing an output by hand moves the sound there from headphones DeskHub plays to.
+                if isOutput { stream.pause() }
                 sound.makeDefault(row)
             }
         }
@@ -867,8 +880,11 @@ private struct AudioDevicePicker: View {
                         .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                 } else {
                     Picker(title, selection: selection) {
-                        if current == nil {
+                        if current == nil, !playsToHeadphones {
                             Text("None").tag("")
+                        }
+                        if let held {
+                            Text(held.name).tag(held.uid)
                         }
                         ForEach(rows) { row in
                             Text(row.name).tag(row.id)
@@ -879,18 +895,18 @@ private struct AudioDevicePicker: View {
                     .buttonSizing(.flexible)
                     .frame(maxWidth: .infinity)
                     .accessibilityLabel("\(title) device")
-                    if isOutput, model.l2hc.hasHeadphones {
-                        L2HCHeadphonesRow(l2hc: model.l2hc)
-                    }
-                    if let current, !(isOutput && model.l2hc.isActive) {
+                    if isOutput, stream.isActive {
+                        HeadphoneVolumeControls(stream: stream)
+                    } else if let current, !playsToHeadphones {
                         AudioVolumeControls(row: current)
                     }
                 }
-                if current != nil {
+                // The format of headphones DeskHub plays to is on the Headphones tab.
+                if current != nil, !playsToHeadphones {
                     Divider()
                 }
                 VStack(spacing: 0) {
-                    if let current {
+                    if let current, !playsToHeadphones {
                         SettingsLinkRow(label: "Format", value: formatText(current)) {
                             model.showSettings(.sound)
                         }
@@ -903,57 +919,29 @@ private struct AudioDevicePicker: View {
     }
 }
 
-/// The headphones DeskHub plays to with L2HC, which macOS doesn't list: their volume, or a
-/// button to play to them again after another output was chosen.
-private struct L2HCHeadphonesRow: View {
-    let l2hc: L2HCViewModel
+/// The volume of the headphones DeskHub plays to.
+private struct HeadphoneVolumeControls: View {
+    let stream: HeadphoneStreamViewModel
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                Text(l2hc.headphones?.name ?? "Headphones")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Color.primary)
-                    .lineLimit(1)
-                Spacer(minLength: 8)
-                if l2hc.isActive {
-                    Text(l2hc.codec.name)
-                        .font(.system(size: 11, weight: .medium))
-                        .foregroundStyle(Palette.secondaryText)
-                } else {
-                    Button("Play Here") { l2hc.resume() }
-                        .controlSize(.small)
-                }
-            }
-            if l2hc.isActive {
-                L2HCVolumeControls(l2hc: l2hc)
-            }
-        }
-    }
-}
-
-private struct L2HCVolumeControls: View {
-    let l2hc: L2HCViewModel
-
-    var body: some View {
-        @Bindable var l2hc = l2hc
+        @Bindable var stream = stream
         HStack(spacing: 8) {
             Button {
-                l2hc.toggleMute()
+                stream.toggleMute()
             } label: {
-                RowIcon(symbol: l2hc.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", isActive: l2hc.isMuted)
+                RowIcon(symbol: stream.isMuted ? "speaker.slash.fill" : "speaker.wave.2.fill", isActive: stream.isMuted)
                     .frame(height: 36)
                     .contentShape(.rect)
             }
             .buttonStyle(PressableStyle())
             .accessibilityLabel("Mute headphones")
-            .accessibilityValue(l2hc.isMuted ? "Muted" : "Not muted")
+            .accessibilityValue(stream.isMuted ? "Muted" : "Not muted")
             .accessibilityAddTraits(.isToggle)
             SliderLabel(text: "Volume", width: 100 - RowIcon.width - 8)
-            PanelSlider(value: $l2hc.volume, range: 0...1, label: "Headphone volume",
-                        valueText: percentText(l2hc.volume))
-                .opacity(l2hc.isMuted ? 0.55 : 1)
-            Readout(text: l2hc.isMuted ? "Muted" : percentText(l2hc.volume))
+            PanelSlider(value: $stream.volume, range: 0...1, label: "Headphone volume",
+                        valueText: percentText(stream.volume))
+                .opacity(stream.isMuted ? 0.55 : 1)
+            Readout(text: stream.isMuted ? "Muted" : percentText(stream.volume))
         }
         .frame(minHeight: 36)
     }
@@ -1128,14 +1116,14 @@ private struct HeadphonesGroup: View {
             if let row = model.selected {
                 if !row.codecs.isEmpty {
                     HeadphoneCodecRow(row: row, model: model)
-                    if model.l2hc.isEnabled, model.l2hc.codec.qualities.count > 1 {
-                        HeadphoneQualityRow(l2hc: model.l2hc)
+                    if let codec = model.codec(of: row), codec.qualities.count > 1 {
+                        HeadphoneQualityRow(codec: codec, stream: model.stream)
                     }
-                    if let status = model.l2hc.panelStatus {
-                        HeadphoneStatusRow(status: status, l2hc: model.l2hc)
+                    if let status = model.status(of: row) {
+                        HeadphoneStatusRow(status: status, stream: model.stream, isCurrent: row.id == model.stream.headphoneAddress)
                     }
-                    if let isOn = model.l2hc.lowLatency {
-                        Toggle("Low latency", isOn: Binding { isOn } set: { model.l2hc.setLowLatency($0) })
+                    if let isOn = model.lowLatency(of: row) {
+                        Toggle("Low latency", isOn: Binding { isOn } set: { model.stream.setLowLatency($0) })
                             .toggleStyle(HeadphoneToggleStyle())
                             .accessibilityHint("Shortens the delay; sound may drop out more easily")
                     }
@@ -1146,8 +1134,8 @@ private struct HeadphonesGroup: View {
                         .toggleStyle(HeadphoneToggleStyle())
                         .lineLimit(1)
                 }
-                if !row.codecs.isEmpty, model.l2hc.isEnabled {
-                    Text("Use \(HeadphonesViewModel.macOSCodec) for calls and films: with \(model.l2hc.codec.name) the microphone is off, and video may run ahead of the sound.")
+                if let codec = model.codec(of: row) {
+                    Text("Use \(row.macOSCodec ?? "macOS's codec") for calls and films: with \(codec.name) the microphone is off, and video may run ahead of the sound.")
                         .font(.system(size: 11))
                         .foregroundStyle(Palette.secondaryText)
                         .fixedSize(horizontal: false, vertical: true)
@@ -1189,7 +1177,7 @@ private struct HeadphonesHeader: View {
 
     /// For the pair shown when it isn't playing: the same as choosing it in the menu.
     private var button: (title: String, id: String)? {
-        guard let row = model.selected, let id = model.address(of: row), !model.isInUse, !model.l2hc.isHolding else { return nil }
+        guard let row = model.selected, let id = model.address(of: row), !model.isInUse, !model.stream.isHolding else { return nil }
         if row.hasDetails { return ("Use", id) }
         return switch model.connecting[id] {
         case .underWay: nil
@@ -1272,7 +1260,7 @@ private struct HeadphoneToggleStyle: ToggleStyle {
     }
 }
 
-/// The codec, for headphones that have both.
+/// The codec: macOS's own, or one of DeskHub's.
 private struct HeadphoneCodecRow: View {
     let row: BluetoothHeadphones
     let model: HeadphonesViewModel
@@ -1283,11 +1271,11 @@ private struct HeadphoneCodecRow: View {
                 .font(.system(size: 13))
             Spacer(minLength: 8)
             Picker("Codec", selection: Binding {
-                model.codecID
+                model.codec(of: row)?.id
             } set: { id in
                 model.setCodec(id, for: row)
             }) {
-                Text(HeadphonesViewModel.macOSCodec).tag(String?.none)
+                Text(row.macOSCodec ?? "macOS").tag(String?.none)
                 ForEach(row.codecs) { Text($0.name).tag(Optional($0.id)) }
             }
             .headphoneChoiceStyle(count: row.codecs.count + 1)
@@ -1299,17 +1287,18 @@ private struct HeadphoneCodecRow: View {
 
 /// The codec's bitrates.
 private struct HeadphoneQualityRow: View {
-    let l2hc: L2HCViewModel
+    let codec: any HeadphoneCodec
+    let stream: HeadphoneStreamViewModel
 
     var body: some View {
         HStack(spacing: 8) {
             Text("Bitrate")
                 .font(.system(size: 13))
             Spacer(minLength: 8)
-            Picker("Bitrate", selection: Binding { l2hc.quality.id } set: { l2hc.setQuality($0) }) {
-                ForEach(l2hc.codec.qualities) { Text($0.name).tag($0.id) }
+            Picker("Bitrate", selection: Binding { stream.quality(of: codec).id } set: { stream.setQuality($0, of: codec) }) {
+                ForEach(codec.qualities) { Text($0.name).tag($0.id) }
             }
-            .headphoneChoiceStyle(count: l2hc.codec.qualities.count)
+            .headphoneChoiceStyle(count: codec.qualities.count)
             .accessibilityHint("Auto goes lower while Bluetooth is busy")
         }
         .padding(.horizontal, 12)
@@ -1328,10 +1317,12 @@ private extension View {
     }
 }
 
-/// What L2HC is doing when it isn't simply playing, with a way on where there is one.
+/// What a pair's stream is doing when it isn't simply playing, with a way on where there is one.
 private struct HeadphoneStatusRow: View {
     let status: String
-    let l2hc: L2HCViewModel
+    let stream: HeadphoneStreamViewModel
+    /// Whether the stream's state is about this pair.
+    let isCurrent: Bool
 
     var body: some View {
         HStack(spacing: 8) {
@@ -1340,11 +1331,11 @@ private struct HeadphoneStatusRow: View {
                 .foregroundStyle(Palette.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 4)
-            if case .failed = l2hc.state {
-                Button("Try Again") { l2hc.retry() }
+            if isCurrent, case .failed = stream.state {
+                Button("Try Again") { stream.retry() }
                     .buttonStyle(PillButtonStyle())
-            } else if l2hc.state == .paused {
-                Button("Play Here") { l2hc.resume() }
+            } else if isCurrent, stream.state == .paused {
+                Button("Play Here") { stream.resume() }
                     .buttonStyle(PillButtonStyle())
             }
         }

@@ -22,14 +22,21 @@ enum SystemActions {
         return info
     }
 
-    /// Presses one of the keyboard's media keys, for a gesture made on headphones DeskHub plays to.
-    static func pressMediaKey(_ button: HeadphoneButton) {
-        // NX_KEYTYPE_PLAY, NX_KEYTYPE_NEXT and NX_KEYTYPE_PREVIOUS.
-        let key = switch button {
-        case .playPause: 16
-        case .next: 17
-        case .previous: 18
+    /// Does what a gesture on headphones DeskHub plays to asks for.
+    static func press(_ button: HeadphoneButton) {
+        switch button {
+        case .play: play()
+        case .pause: sendMediaCommand(1)
+        // NX_KEYTYPE_NEXT and NX_KEYTYPE_PREVIOUS.
+        case .next: pressMediaKey(17)
+        case .previous: pressMediaKey(18)
         }
+    }
+
+    /// Tells the player that was last playing to play; does nothing to one that is playing.
+    static func play() { sendMediaCommand(0) }
+
+    private static func pressMediaKey(_ key: Int) {
         for state in [0xA, 0xB] {
             NSEvent.otherEvent(
                 with: .systemDefined, location: .zero, modifierFlags: NSEvent.ModifierFlags(rawValue: UInt(state << 8)),
@@ -38,13 +45,13 @@ enum SystemActions {
         }
     }
 
-    /// Tells the player that was last playing to play; does nothing to one that is playing. The
-    /// media key can't do this: it would pause it. Private to macOS, so looked up by name.
-    static func play() {
+    /// Play (0) or pause (1). The media key can't tell them apart: it would pause a player that is to
+    /// play. Private to macOS, so looked up by name.
+    private static func sendMediaCommand(_ command: UInt32) {
         typealias SendCommand = @convention(c) (UInt32, CFDictionary?) -> Bool
         guard let framework = dlopen("/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote", RTLD_NOW),
               let symbol = dlsym(framework, "MRMediaRemoteSendCommand") else { return }
-        _ = unsafeBitCast(symbol, to: SendCommand.self)(0, nil)
+        _ = unsafeBitCast(symbol, to: SendCommand.self)(command, nil)
     }
 
     /// The live `RunAfter`: a one-shot timer in the common run-loop modes.

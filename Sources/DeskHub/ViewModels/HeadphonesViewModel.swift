@@ -20,16 +20,23 @@ struct BluetoothHeadphones: Identifiable, Equatable {
     var hasDetails = true
     var isConnected = true
     /// The codecs the user can choose instead of macOS's own.
-    let codecs: [CodecChoice]
-    /// What they are playing with; empty if not known.
-    let codec: String
+    var codecs: [CodecChoice] = []
+    /// macOS's own; nil if not known.
+    var macOSCodec: String?
+    /// What they are playing with; nil if not known.
+    var codec: String?
     /// In kbps; nil if not known.
-    let bitrate: Int?
+    var bitrate: Int?
     /// The bitrate varies, up to `bitrate`.
     var isMaximumBitrate = false
-    let sampleRate: Double
+    /// 0 if not playing.
+    var sampleRate = 0.0
+    /// nil if not known, or if the codec has none.
+    var bitDepth: AudioBitDepth?
+    /// The delay they report, in ms; nil if they don't.
+    var delay: Int?
     /// 0...100; nil if the headphones don't tell.
-    let battery: Int?
+    var battery: Int?
 }
 
 struct CodecChoice: Identifiable, Equatable {
@@ -67,7 +74,7 @@ final class HeadphonesViewModel: AssignsChanges {
     /// Headphones the user asked to connect, by address.
     private(set) var connecting: [String: Connecting] = [:]
 
-    let l2hc: L2HCViewModel
+    let stream: HeadphoneStreamViewModel
     let sound: SoundViewModel
     @ObservationIgnored private let audio: any AudioDeviceService
     @ObservationIgnored private let info: @MainActor (_ address: String) -> BluetoothAudioInfo
@@ -85,7 +92,7 @@ final class HeadphonesViewModel: AssignsChanges {
     private static let audioInterval: TimeInterval = 0.5
     private static let audioChecks = 20
 
-    init(audio: any AudioDeviceService, l2hc: L2HCViewModel, sound: SoundViewModel,
+    init(audio: any AudioDeviceService, stream: HeadphoneStreamViewModel, sound: SoundViewModel,
          bluetooth: any BluetoothHeadphoneService, runAfter: @escaping RunAfter = SystemActions.runAfter,
          settings: Settings? = nil, readMacOSCodecs: @escaping @Sendable () async -> [String: MacOSCodec] = { [:] },
          info: @escaping @MainActor (_ address: String) -> BluetoothAudioInfo) {
@@ -95,7 +102,7 @@ final class HeadphonesViewModel: AssignsChanges {
         macOSCodecs = settings?.macOSCodecs ?? [:]
         self.runAfter = runAfter
         self.audio = audio
-        self.l2hc = l2hc
+        self.stream = stream
         self.sound = sound
         self.info = info
     }
@@ -103,25 +110,29 @@ final class HeadphonesViewModel: AssignsChanges {
     func refresh() {
         var found: [BluetoothHeadphones] = []
         // While DeskHub has headphones, macOS doesn't list them.
-        let held = l2hc.isHolding ? l2hc.headphones : nil
-        if let held, let address = L2HCHeadphones.address(ofDeviceUID: held.uid) {
-            let isStreaming = l2hc.hasHeadphones
+        if stream.isHolding, let held = stream.headphones, let address = stream.headphoneAddress {
             found.append(BluetoothHeadphones(
-                id: address, uid: held.uid, name: held.name, codecs: codecs(for: held), codec: isStreaming ? l2hc.codec.name : "–",
-                bitrate: l2hc.isActive ? l2hc.bitrate : nil, sampleRate: l2hc.sampleRate ?? 0,
-                battery: l2hc.battery ?? info(address).battery))
+                id: address, uid: held.uid, name: held.name, codecs: codecs(for: address, name: held.name),
+                macOSCodec: macOSCodecs[address]?.name, codec: stream.hasHeadphones ? stream.codec?.name : nil,
+                bitrate: stream.isActive ? stream.bitrate : nil, sampleRate: stream.sampleRate ?? 0,
+                bitDepth: stream.bitDepth, delay: stream.delay, battery: stream.battery ?? info(address).battery))
         }
         var byMacOS: Set<String> = []
         for device in audio.devices() where device.outputChannels > 0 {
-            guard let address = L2HCHeadphones.address(ofDeviceUID: device.uid),
+            guard let address = BluetoothAddress.of(deviceUID: device.uid),
                   !found.contains(where: { $0.id == address }) else { continue }
             let info = info(address)
             guard !info.isSpeaker else { continue }
-            let codecs = l2hc.codecs(for: device).map(CodecChoice.init), known = macOSCodecs[address]
+            let known = macOSCodecs[address], rate = audio.sampleRate(device.id)
+            // The codec known is the one for music.
+            let inCall = HeadphoneStreamViewModel.isCallRate(rate)
             byMacOS.insert(address)
             found.append(BluetoothHeadphones(
-                id: address, uid: device.uid, name: device.name, codecs: codecs, codec: known?.name ?? (codecs.isEmpty ? "" : Self.macOSCodec),
-                bitrate: known?.kbps, isMaximumBitrate: known?.isMaximum ?? false, sampleRate: audio.sampleRate(device.id), battery: info.battery))
+                id: address, uid: device.uid, name: device.name, codecs: codecs(for: address, name: device.name),
+                macOSCodec: known?.name, codec: inCall ? nil : known?.name, bitrate: known?.kbps,
+                isMaximumBitrate: known?.isMaximum ?? false, sampleRate: rate,
+                bitDepth: inCall ? nil : known?.bitDepth.map { AudioBitDepth(bits: $0, isFloat: false) },
+                battery: info.battery))
         }
         let hasNew = !byMacOS.isSubset(of: lookedUp)
         lookedUp = byMacOS
@@ -129,8 +140,7 @@ final class HeadphonesViewModel: AssignsChanges {
         if let chosen = sound.autoSwitchOutput, !found.contains(where: { $0.uid == chosen.uid }) {
             found.append(BluetoothHeadphones(
                 id: chosen.uid, uid: chosen.uid, name: chosen.name, hasDetails: false,
-                isConnected: audio.device(uid: chosen.uid) != nil, codecs: [], codec: "", bitrate: nil,
-                sampleRate: 0, battery: nil))
+                isConnected: audio.device(uid: chosen.uid) != nil))
         }
         assign(\.headphones, found)
         // Connected after all, for example from the headphones themselves.
@@ -155,21 +165,18 @@ final class HeadphonesViewModel: AssignsChanges {
         }
     }
 
-    /// Headphones DeskHub has aren't among macOS's devices, so they are described from memory.
-    private func codecs(for held: RememberedDevice) -> [CodecChoice] {
-        l2hc.codecs(for: AudioDevice(id: 0, uid: held.uid, name: held.name, inputChannels: 0, outputChannels: 2, isVirtual: false))
-            .map(CodecChoice.init)
+    private func codecs(for address: String, name: String) -> [CodecChoice] {
+        stream.codecs(for: address, name: name).map(CodecChoice.init)
     }
 
     private func select(from found: [BluetoothHeadphones]) {
         let output = audio.defaultDevice(input: false)?.uid
-        // While L2HC plays, or is being set up, the Mac's output is another device.
-        let playing = l2hc.isHolding && l2hc.state != .paused ? l2hc.headphones?.uid : output
+        // While DeskHub plays to a pair, or is about to, the Mac's output is another device.
+        let playing = stream.isHolding && stream.state != .paused ? stream.headphones?.uid : output
         let inUse = found.first { $0.uid == playing && $0.hasDetails }
         if let asked, connecting[asked.id] != nil {
             assign(\.selected, found.first { address(of: $0) == asked.id } ?? BluetoothHeadphones(
-                id: asked.id, uid: asked.id + ":output", name: asked.name, hasDetails: false, isConnected: false,
-                codecs: [], codec: "", bitrate: nil, sampleRate: 0, battery: nil))
+                id: asked.id, uid: asked.id + ":output", name: asked.name, hasDetails: false, isConnected: false))
             assign(\.isInUse, false)
         } else {
             assign(\.selected, inUse ?? found.first)  // connected ones come first
@@ -187,11 +194,14 @@ final class HeadphonesViewModel: AssignsChanges {
         }
         guard row.hasDetails else { return row.isConnected ? "Not Bluetooth headphones" : "Not connected" }
         var parts: [String] = []
-        if !row.codec.isEmpty, row.sampleRate > 0 {
-            parts.append(row.bitrate.map { "\(row.codec) \(row.isMaximumBitrate ? "up to " : "")\($0) kbps" } ?? row.codec)
+        if let codec = row.codec, row.sampleRate > 0 {
+            parts.append(row.bitrate.map { "\(codec) \(row.isMaximumBitrate ? "up to " : "")\($0) kbps" } ?? codec)
         }
-        if row.sampleRate > 0 { parts.append(formatSampleRate(row.sampleRate)) }
-        if row.codec == l2hc.codec.name, let delay = l2hc.delay { parts.append("\(delay) ms delay") }
+        if row.sampleRate > 0 {
+            parts.append(formatSampleRate(row.sampleRate))
+            if let depth = row.bitDepth { parts.append(depth.name) }
+        }
+        if let delay = row.delay { parts.append("\(delay) ms delay") }
         return parts.isEmpty ? "Connected" : parts.joined(separator: " · ")
     }
 
@@ -204,8 +214,8 @@ final class HeadphonesViewModel: AssignsChanges {
             if connecting[asked.id] == .failed { connecting[asked.id] = nil }
             self.asked = nil
         }
-        if l2hc.hasHeadphones, l2hc.headphones.flatMap({ L2HCHeadphones.address(ofDeviceUID: $0.uid) }) == id {
-            l2hc.resume()
+        if stream.hasHeadphones || stream.state == .connecting, stream.headphoneAddress == id {
+            stream.resume()
         } else if let device = output(id) {
             use(device)
         } else {
@@ -216,12 +226,12 @@ final class HeadphonesViewModel: AssignsChanges {
     }
 
     var canDisconnect: Bool {
-        selected?.isConnected == true && selected?.hasDetails == true && l2hc.state != .connecting && l2hc.state != .handingBack
+        selected?.isConnected == true && selected?.hasDetails == true && stream.state != .connecting && stream.state != .handingBack
     }
 
     func disconnectSelected() {
         guard canDisconnect, let row = selected else { return }
-        if l2hc.hasHeadphones, l2hc.headphones?.uid == row.uid { l2hc.release() }
+        if stream.hasHeadphones, stream.headphones?.uid == row.uid { stream.release() }
         bluetooth.disconnect(address: row.id)
         refresh()
     }
@@ -229,7 +239,7 @@ final class HeadphonesViewModel: AssignsChanges {
     // MARK: Connecting
 
     /// The Bluetooth address; nil for an auto-switch output that has none.
-    func address(of row: BluetoothHeadphones) -> String? { L2HCHeadphones.address(ofDeviceUID: row.uid) }
+    func address(of row: BluetoothHeadphones) -> String? { BluetoothAddress.of(deviceUID: row.uid) }
 
     /// Connects paired headphones and makes them the Mac's output.
     private func connect(_ address: String) {
@@ -249,8 +259,8 @@ final class HeadphonesViewModel: AssignsChanges {
     private func useOnceThere(_ address: String, check: Int = 1) {
         if asked?.id != address {
             connecting[address] = nil  // another pair was chosen meanwhile
-        } else if l2hc.isHolding, let held = l2hc.headphones, L2HCHeadphones.address(ofDeviceUID: held.uid) == address {
-            connecting[address] = nil  // auto switch and L2HC were faster
+        } else if stream.isHolding, stream.headphoneAddress == address {
+            connecting[address] = nil  // auto switch was faster, and DeskHub plays to them already
         } else if let device = output(address) {
             connecting[address] = nil
             use(device)
@@ -263,15 +273,15 @@ final class HeadphonesViewModel: AssignsChanges {
     }
 
     private func output(_ address: String) -> AudioDevice? {
-        audio.devices().first { $0.outputChannels > 0 && L2HCHeadphones.address(ofDeviceUID: $0.uid) == address }
+        audio.devices().first { $0.outputChannels > 0 && BluetoothAddress.of(deviceUID: $0.uid) == address }
     }
 
     private func use(_ device: AudioDevice) {
-        l2hc.pause()  // if it plays to others
+        stream.pause()  // if it plays to others
         if audio.defaultDevice(input: false)?.uid != device.uid {
             audio.setDefaultDevice(device.id, input: false)
         }
-        l2hc.outputChanged()
+        stream.outputChanged()
     }
 
     // MARK: Auto switch
@@ -282,7 +292,7 @@ final class HeadphonesViewModel: AssignsChanges {
     /// shows it, so it needs one of its own.
     var otherAutoSwitch: RememberedDevice? {
         sound.autoSwitchOutput.flatMap {
-            L2HCHeadphones.address(ofDeviceUID: $0.uid) == nil && $0.uid != selected?.uid ? $0 : nil
+            BluetoothAddress.of(deviceUID: $0.uid) == nil && $0.uid != selected?.uid ? $0 : nil
         }
     }
 
@@ -300,21 +310,29 @@ final class HeadphonesViewModel: AssignsChanges {
 
     // MARK: Codec
 
-    /// What macOS plays with to headphones that have one of DeskHub's codecs.
-    static let macOSCodec = "AAC"
+    /// The codec chosen for a pair; nil for macOS's own.
+    func codec(of row: BluetoothHeadphones) -> (any HeadphoneCodec)? { stream.codec(for: row.id) }
 
-    /// The codec chosen; nil for macOS's own.
-    var codecID: String? { l2hc.isEnabled ? l2hc.codec.id : nil }
-
-    /// Switches headphones to one of DeskHub's codecs, or with nil back to macOS's. DeskHub's play
-    /// the Mac's sound, so the headphones also become its output.
+    /// Switches a pair to one of DeskHub's codecs, or with nil back to macOS's. DeskHub's play the
+    /// Mac's sound, so the headphones also become its output.
     func setCodec(_ id: String?, for row: BluetoothHeadphones) {
-        if let id { l2hc.setCodec(id) }
+        stream.setCodec(id, for: row.id)
         if id != nil, let device = output(row.id), audio.defaultDevice(input: false)?.uid != device.uid {
             audio.setDefaultDevice(device.id, input: false)
         }
-        l2hc.isEnabled = id != nil
-        l2hc.outputChanged()
+        stream.outputChanged()
         refresh()
+    }
+
+    /// The line under a pair's codec; nil if there is nothing to say.
+    func status(of row: BluetoothHeadphones) -> String? {
+        if let status = stream.status(of: row.id) { return status }
+        guard !row.codecs.isEmpty, codec(of: row) == nil, !stream.knowsCodecs(of: row.id) else { return nil }
+        return "DeskHub finds out which of these they have when you choose one."
+    }
+
+    /// The low latency mode of a pair DeskHub plays to; nil if they have none.
+    func lowLatency(of row: BluetoothHeadphones) -> Bool? {
+        row.id == stream.headphoneAddress ? stream.lowLatency : nil
     }
 }

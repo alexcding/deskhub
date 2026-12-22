@@ -6,6 +6,15 @@ struct MacOSCodec: Codable, Equatable, Sendable {
     let kbps: Int
     /// The bitrate varies, up to `kbps`.
     let isMaximum: Bool
+
+    /// The bits of a sample; nil for codecs without a fixed size, such as AAC, and unknown ones.
+    var bitDepth: Int? {
+        switch name {
+        case "SBC", "aptX": 16
+        case "aptX HD", "LDAC": 24
+        default: nil
+        }
+    }
 }
 
 /// macOS has no interface that tells the codec, but bluetoothd logs it each time it sets up

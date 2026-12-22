@@ -20,8 +20,7 @@ final class HeadphoneSender: SystemAudioSink, @unchecked Sendable {
     private let encoder: any HeadphoneEncoder
     /// The encoder's, which the sound is converted to.
     private let sampleRate: Double
-    /// The bitrates to use, in kbps, highest first.
-    private let steps: Mutex<[Int]>
+    private let quality: Mutex<CodecQuality>
     /// Volume applied here, for headphones that don't take volume commands.
     let gain = AppGain(1)
 
@@ -38,35 +37,35 @@ final class HeadphoneSender: SystemAudioSink, @unchecked Sendable {
     private let finished = DispatchSemaphore(value: 0)
     private var isStopped = false
 
-    /// Frames sent and dropped, for the log.
+    /// Packets sent and dropped, for the log.
     let sent = Atomic<Int>(0)
     let dropped = Atomic<Int>(0)
     /// Bytes the Bluetooth socket took, packet headers included.
     let sentBytes = Atomic<Int>(0)
-    /// The current bitrate, and the most blocks that have had to wait.
+    /// The current bitrate, and the most sound that has had to wait, in ms.
     let kbps = Atomic<Int>(0)
-    let longestQueue = Atomic<Int>(0)
+    let longestWait = Atomic<Int>(0)
 
     /// Called on the main thread when sound starts or stops flowing.
     @MainActor var onFlowChange: ((_ isFlowing: Bool) -> Void)?
 
-    init(socket: L2CAPSocket, encoder: any HeadphoneEncoder, sampleRate: Double, steps: [Int]) {
+    init(socket: L2CAPSocket, encoder: any HeadphoneEncoder, sampleRate: Double, quality: CodecQuality) {
         self.socket = socket
         self.encoder = encoder
         self.sampleRate = sampleRate
-        self.steps = Mutex(steps)
+        self.quality = Mutex(quality)
         let mtu = Int(socket.outMTU)
         // The socket is a byte stream, and bluetoothd sends whatever it reads, up to an MTU, as one
         // packet. So only one of ours may be in it: with both at an MTU, it is writable when empty.
         for option in [SO_SNDBUF, SO_SNDLOWAT] {
             var size = Int32(mtu)
             if setsockopt(socket.fd, SOL_SOCKET, option, &size, socklen_t(MemoryLayout.size(ofValue: size))) != 0 {
-                Log.stream("L2HC: setting the audio socket's buffer failed, errno \(errno)")
+                Log.stream("headphones: setting the audio socket's buffer failed, errno \(errno)")
             }
         }
         ring.initialize(repeating: 0, count: Self.capacity * 2)
         let thread = Thread { [unowned self] in run() }
-        thread.name = "DeskHub L2HC"
+        thread.name = "DeskHub headphones"
         thread.qualityOfService = .userInteractive
         thread.start()
     }
@@ -82,9 +81,9 @@ final class HeadphoneSender: SystemAudioSink, @unchecked Sendable {
         isOpen.store(open, ordering: .releasing)
     }
 
-    /// Changes the bitrates while playing.
-    func setSteps(_ steps: [Int]) {
-        self.steps.withLock { $0 = steps }
+    /// Changes the bitrate while playing.
+    func setQuality(_ quality: CodecQuality) {
+        self.quality.withLock { $0 = quality }
     }
 
     /// Stops the thread and waits for it. Must come before the socket is closed.
@@ -125,18 +124,20 @@ final class HeadphoneSender: SystemAudioSink, @unchecked Sendable {
 
     private func run() {
         defer { finished.signal() }
-        let size = encoder.blockSize, blocksPerSecond = sampleRate / Double(size)
+        let size = encoder.blockSize
         var resampler = Resampler(rate: sampleRate)
         var pending: [Float] = []
         var pcm = [Float](repeating: 0, count: size * 2)
-        var queue = SendQueue(blocksPerSecond: blocksPerSecond)
-        var bitrate = BitrateLadder(steps: steps.withLock { $0 }, blocksPerSecond: blocksPerSecond)
+        /// Samples in the packet the encoder is filling.
+        var filled = 0
+        var queue = SendQueue(sampleRate: sampleRate)
+        var bitrate = BitrateLadder(quality.withLock { $0 }, sampleRate: sampleRate)
         var appliedGain = gain.value
         var opening = 0
 
         while true {
             // Woken by new sound, or soon if some is still waiting for the socket.
-            _ = wake.wait(timeout: queue.count == 0 ? .distantFuture : .now() + .milliseconds(2))
+            _ = wake.wait(timeout: queue.isEmpty ? .distantFuture : .now() + .milliseconds(2))
             if isStopping.load(ordering: .acquiring) { return }
             sent.add(queue.flush(send), ordering: .relaxed)
             let rate = Double(rate.load(ordering: .acquiring))
@@ -153,6 +154,7 @@ final class HeadphoneSender: SystemAudioSink, @unchecked Sendable {
             if current != opening {
                 opening = current
                 encoder.reset()
+                filled = 0
                 resampler = Resampler(rate: sampleRate)
                 pending.removeAll(keepingCapacity: true)
             }
@@ -167,32 +169,44 @@ final class HeadphoneSender: SystemAudioSink, @unchecked Sendable {
             read.store(end, ordering: .releasing)
             pending += rate == sampleRate ? block : resampler.convert(block, from: rate)
 
+            let new = pending.count / 2 / size * size
+            guard new > 0 else { continue }
+            let wanted = quality.withLock { $0 }
+            if wanted != bitrate.quality { bitrate = BitrateLadder(wanted, sampleRate: sampleRate) }
+            // Before the new sound joins the queue: what is left of the last by now shows a busy link.
+            bitrate.observe(waiting: queue.samples, after: new)
+
             var used = 0
             while pending.count - used >= size * 2 {
                 let target = gain.value
                 let step = (target - appliedGain) / Float(size)
                 for index in 0..<size {
                     appliedGain += step
-                    pcm[index * 2] = pending[used + index * 2] * appliedGain
-                    pcm[index * 2 + 1] = pending[used + index * 2 + 1] * appliedGain
+                    pcm[index * 2] = Self.limited(pending[used + index * 2] * appliedGain)
+                    pcm[index * 2 + 1] = Self.limited(pending[used + index * 2 + 1] * appliedGain)
                 }
                 appliedGain = target
                 used += size * 2
-                let wanted = steps.withLock { $0 }
-                if wanted != bitrate.steps { bitrate = BitrateLadder(steps: wanted, blocksPerSecond: blocksPerSecond) }
-                bitrate.observe(waiting: queue.count)
-                kbps.store(bitrate.kbps, ordering: .relaxed)
                 guard let packets = encoder.encode(pcm, kbps: bitrate.kbps) else {
+                    filled = 0
                     dropped.add(1, ordering: .relaxed)
                     continue
                 }
-                dropped.add(queue.append(packets), ordering: .relaxed)
+                kbps.store(encoder.bitrate, ordering: .relaxed)
+                filled += size
+                guard !packets.isEmpty else { continue }
+                dropped.add(queue.append(packets, samples: filled), ordering: .relaxed)
+                filled = 0
                 sent.add(queue.flush(send), ordering: .relaxed)
-                longestQueue.max(queue.count, ordering: .relaxed)
+                longestWait.max(queue.samples * 1000 / Int(sampleRate), ordering: .relaxed)
             }
             pending.removeFirst(used)
         }
     }
+
+    /// What encoders take. Sound mixed from several apps can go beyond, and a broken one can even send
+    /// what isn't a number.
+    private static func limited(_ sample: Float) -> Float { sample.isNaN ? 0 : min(max(sample, -1), 1) }
 
     /// Sends without waiting, once the socket is empty. Returns the number of bytes it took.
     private func send(_ bytes: ArraySlice<UInt8>) -> Int {

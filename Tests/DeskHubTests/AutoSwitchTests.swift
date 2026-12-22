@@ -48,6 +48,21 @@ struct AutoSwitchTests {
         #expect(audio.setDefaultCalls.count == 1)
     }
 
+    /// Headphones DeskHub gives back to macOS are listed again, but haven't just connected.
+    @Test func staysWhenAnOutputIsListedThatWasNeverAway() throws {
+        let model = try makeModel()
+        model.expect("earbuds")
+        audio.deviceList = [speakers, earbuds, monitor]
+        model.devicesChanged()
+        #expect(audio.setDefaultCalls.isEmpty)
+        // The next time they come they were away.
+        audio.deviceList = [speakers, monitor]
+        model.devicesChanged()
+        audio.deviceList = [speakers, earbuds, monitor]
+        model.devicesChanged()
+        #expect(audio.defaultOutputUID == "earbuds")
+    }
+
     @Test func otherDeviceChangesLeaveTheOutputAlone() throws {
         let model = try makeModel()
         audio.deviceList = [speakers]

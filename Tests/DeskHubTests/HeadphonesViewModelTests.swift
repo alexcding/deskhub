@@ -7,12 +7,12 @@ import Testing
 @Suite("HeadphonesViewModel")
 struct HeadphonesViewModelTests {
     let audio = FakeAudioDeviceService()
-    let link = FakeL2HCLink()
+    let link = FakeHeadphoneLink()
     let bluetooth = FakeBluetoothHeadphones()
     let router = FakeAudioRouter()
     let store = TestDefaults()
     let delayed = DelayedWork()
-    let l2hc: L2HCViewModel
+    let stream: HeadphoneStreamViewModel
     let sound: SoundViewModel
     let model: HeadphonesViewModel
 
@@ -25,9 +25,10 @@ struct HeadphonesViewModelTests {
         audio.sampleRates = [1: 48000, 2: 44100, 3: 48000, 4: 44100]
         audio.deviceList = [speakers, earbuds, others, boombox]
         audio.defaultOutputUID = "speakers"
-        l2hc = L2HCViewModel(audio: audio, link: link, router: router, settings: store.settings, runAfter: delayed.runAfter)
+        stream = HeadphoneStreamViewModel(audio: audio, link: link, router: router, settings: store.settings, runAfter: delayed.runAfter)
+        stream.start()
         sound = SoundViewModel(audio: audio, settings: store.settings)
-        model = HeadphonesViewModel(audio: audio, l2hc: l2hc, sound: sound, bluetooth: bluetooth,
+        model = HeadphonesViewModel(audio: audio, stream: stream, sound: sound, bluetooth: bluetooth,
                                     runAfter: delayed.runAfter) { address in
             BluetoothAudioInfo(isSpeaker: address.hasSuffix("EE"), battery: address.hasSuffix("CC") ? 80 : nil)
         }
@@ -49,10 +50,27 @@ struct HeadphonesViewModelTests {
     @Test func listsBluetoothHeadphonesOnly() {
         model.refresh()
         #expect(model.headphones.map(\.name) == ["HUAWEI FreeClip 2", "Other Buds"])
-        #expect(model.headphones.map { $0.codecs.map(\.name) } == [["L2HC"], []])
         #expect(model.headphones.map(\.battery) == [80, nil])
-        #expect(model.headphones[0].codec == "AAC")
+        #expect(model.headphones[0].codec == nil)  // macOS's log hasn't been read
         #expect(model.headphones[0].sampleRate == 44100)
+    }
+
+    @Test func offersTheCodecsEachPairMayHave() async throws {
+        model.refresh()
+        let all = HeadphoneCodecs.all.map(\.name)
+        #expect(model.headphones.map { $0.codecs.map(\.name) } == [all, all.filter { $0 != "L2HC" }])
+        let row = try #require(model.headphones.first)
+        #expect(model.codec(of: row) == nil)
+        #expect(model.status(of: row) == "DeskHub finds out which of these they have when you choose one.")
+        // They tell once DeskHub plays to them, also those codecs it isn't playing with.
+        link.told = [[0, 0, 0x3F, 0xFF, 2, 35], [0, 2, 0x80, 1, 0x8C, 0x82, 0xEE, 0]]
+        model.setCodec("sbc-xq", for: row)
+        await settle()
+        model.setCodec(nil, for: row)
+        await settle()
+        model.refresh()
+        #expect(model.headphones[0].codecs.map(\.name) == ["L2HC", "SBC XQ"])
+        #expect(model.status(of: model.headphones[0]) == nil)
     }
 
     /// Both pairs are paired; only the speakers are connected.
@@ -85,7 +103,7 @@ struct HeadphonesViewModelTests {
         #expect(model.summary == "48 kHz")
         audio.defaultOutputUID = earbuds.uid
         model.refresh()
-        #expect(model.summary == "AAC · 44.1 kHz")
+        #expect(model.summary == "44.1 kHz")
         // The auto-switch pair is shown even while away, so it can be turned off.
         sound.setAutoSwitchOutput(RememberedDevice(uid: earbuds.uid, name: earbuds.name))
         disconnectAll()
@@ -109,36 +127,36 @@ struct HeadphonesViewModelTests {
             audio.deviceList = [speakers, others]
             audio.defaultOutputUID = "speakers"
         }
-        l2hc.isEnabled = true
+        stream.setCodec("l2hc", for: earbudsID)
         model.choose(earbudsID)
         await settle()
-        #expect(l2hc.state == .active)
+        #expect(stream.state == .active)
         model.choose(othersID)
-        #expect(l2hc.state == .paused && audio.defaultOutputUID == others.uid)
+        #expect(stream.state == .paused && audio.defaultOutputUID == others.uid)
         #expect(model.selected?.id == othersID && model.isInUse)
         model.choose(earbudsID)
-        #expect(l2hc.state == .active)
+        #expect(stream.state == .active)
         #expect(model.selected?.id == earbudsID && model.isInUse)
     }
 
     @Test func disconnectsAPairL2HCHas() async {
-        l2hc.isEnabled = true
+        stream.setCodec("l2hc", for: earbudsID)
         model.choose(earbudsID)
         await settle()
         model.refresh()
         model.disconnectSelected()
-        #expect(l2hc.state == .waiting && router.sink == nil)
+        #expect(stream.state == .waiting && router.sink == nil)
         #expect(bluetooth.disconnected == [earbudsID])
         #expect(!link.log.contains("hand back"))
     }
 
-    @Test func connectingStartsL2HCWhenItIsOn() async {
+    @Test func connectingStartsL2HCIfThatIsTheirCodec() async {
         disconnectAll()
-        l2hc.isEnabled = true
+        stream.setCodec("l2hc", for: earbudsID)
         bluetooth.onConnect = { [audio, speakers, earbuds] in audio.deviceList = [speakers, earbuds] }
         model.choose(earbudsID)
         await settle()
-        #expect(l2hc.state == .active)
+        #expect(stream.state == .active)
     }
 
     @Test func tellsWhenConnectingFails() async {
@@ -195,22 +213,36 @@ struct HeadphonesViewModelTests {
         // They have to be the output for L2HC to start.
         #expect(audio.defaultOutputUID == earbuds.uid)
         await settle()
-        #expect(l2hc.isActive)
+        #expect(stream.isActive)
         link.bitrate = 528
         link.battery = 75
-        l2hc.refresh()
+        stream.refresh()
         model.refresh()
         // macOS no longer lists them, but they stay on the tab.
         let row = try #require(model.headphones.first)
         #expect(model.headphones.count == 1)
         #expect((row.codec, row.bitrate, row.battery) == ("L2HC", 528, 75))
-        #expect(row.sampleRate == 48000)
+        #expect(row.sampleRate == 48000 && model.codec(of: row)?.id == "l2hc")
 
         model.setCodec(nil, for: row)
         await settle()
         model.refresh()
-        #expect(l2hc.state == .off)
-        #expect(model.headphones.map(\.codec) == ["AAC"])
+        #expect(stream.state == .waiting)
+        #expect(model.headphones.map(\.codec) == [nil])
+    }
+
+    /// Each pair has its own codec and, if DeskHub plays to it, low latency mode.
+    @Test func choosingACodecForOnePairLeavesTheOthersAlone() async {
+        model.refresh()
+        let first = model.headphones[0], second = model.headphones[1]
+        link.lowLatency = false
+        model.setCodec("ldac", for: second)
+        await settle()
+        #expect(link.log == ["open \(othersID)"] && link.codec?.id == "ldac")
+        stream.refresh()
+        #expect(model.codec(of: first) == nil && model.codec(of: second)?.id == "ldac")
+        #expect(model.lowLatency(of: first) == nil && model.lowLatency(of: second) == false)
+        #expect(store.settings.headphoneCodecs == [othersID: "ldac"])
     }
 
     @Test func showsMacOSsCodecOncePerConnection() async {
@@ -218,7 +250,7 @@ struct HeadphonesViewModelTests {
         let codecs = [earbudsID: MacOSCodec(name: "AAC", kbps: 192, isMaximum: true),
                       othersID: MacOSCodec(name: "SBC", kbps: 345, isMaximum: false)]
         func make() -> HeadphonesViewModel {
-            HeadphonesViewModel(audio: audio, l2hc: l2hc, sound: sound, bluetooth: bluetooth, runAfter: delayed.runAfter,
+            HeadphonesViewModel(audio: audio, stream: stream, sound: sound, bluetooth: bluetooth, runAfter: delayed.runAfter,
                                 settings: store.settings, readMacOSCodecs: {
                 reads.withLock { $0 += 1 }
                 return codecs
@@ -227,12 +259,17 @@ struct HeadphonesViewModelTests {
         let model = make()
         audio.defaultOutputUID = earbuds.uid
         model.refresh()
-        #expect(model.summary == "AAC · 44.1 kHz")
+        #expect(model.summary == "44.1 kHz")
         for _ in 0..<200 where model.headphones[0].bitrate == nil { try? await Task.sleep(for: .milliseconds(5)) }
         #expect(model.summary == "AAC up to 192 kbps · 44.1 kHz")
         audio.defaultOutputUID = others.uid
         model.refresh()
-        #expect(model.summary == "SBC 345 kbps · 48 kHz")
+        #expect(model.summary == "SBC 345 kbps · 48 kHz · 16-bit")
+        // In a call it isn't the codec for music.
+        audio.sampleRates[3] = 16000
+        model.refresh()
+        #expect(model.summary == "16 kHz")
+        audio.sampleRates[3] = 48000
         #expect(reads.withLock { $0 } == 1)
         // Connected again: it may be another codec.
         audio.deviceList = [speakers, others]
@@ -245,6 +282,11 @@ struct HeadphonesViewModelTests {
         let next = make()
         next.refresh()
         #expect(next.headphones.map(\.bitrate) == [192, 345])
+        // And still the one to go back to while DeskHub plays with another.
+        next.setCodec("l2hc", for: next.headphones[0])
+        await settle()
+        next.refresh()
+        #expect(next.headphones[0].codec == "L2HC" && next.headphones[0].macOSCodec == "AAC")
     }
 
     @Test func choosingAnotherPairLeavesAFailureBehind() {

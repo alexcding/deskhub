@@ -41,6 +41,9 @@ final class SoundViewModel {
         connectedOutputs = currentOutputUIDs()
     }
 
+    /// An output that will be listed again without having been away, so no reason to switch to it.
+    func expect(_ uid: String) { connectedOutputs?.insert(uid) }
+
     /// Called when devices come or go: switches to the auto-switch output if it has just connected.
     func devicesChanged() {
         let connected = currentOutputUIDs()

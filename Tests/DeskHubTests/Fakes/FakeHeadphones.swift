@@ -4,9 +4,16 @@ import Foundation
 
 /// Records what the view model asks of the Bluetooth side.
 @MainActor
-final class FakeL2HCLink: L2HCLink {
-    var onEvent: ((L2HCLinkEvent) -> Void)?
-    var openError: L2HCError?
+final class FakeHeadphoneLink: HeadphoneLink {
+    var onEvent: ((HeadphoneLinkEvent) -> Void)?
+    var openError: HeadphoneLinkError?
+    /// What the headphones tell of their codecs when taken over, and their makers, by address.
+    var told: [[UInt8]] = []
+    var makers: [String: Int] = [:]
+    private(set) var capabilities: [[UInt8]] = []
+    /// As last asked for.
+    private(set) var codec: (any HeadphoneCodec)?
+    private(set) var quality: CodecQuality?
     /// Called at the end of `open` and `handBack`, for what happens to macOS's devices meanwhile.
     var onOpen: () -> Void = {}
     var onHandBack: () -> Void = {}
@@ -27,10 +34,12 @@ final class FakeL2HCLink: L2HCLink {
 
     func setAnnounced(_ announced: Bool) { self.announced = announced }
 
-    func open(address: String) async throws -> any SystemAudioSink {
+    func open(address: String, codec: any HeadphoneCodec, quality: CodecQuality) async throws -> any SystemAudioSink {
         log.append("open \(address)")
+        (self.codec, self.quality, capabilities) = (codec, quality, [])
         await Task.yield()
         onOpen()
+        capabilities = told
         if let openError { throw openError }
         return Sink()
     }
@@ -43,11 +52,10 @@ final class FakeL2HCLink: L2HCLink {
 
     func close() { log.append("close") }
 
-    var codec: any HeadphoneCodec = HeadphoneCodecs.all[0]
-    var quality = HeadphoneCodecs.all[0].qualities[0]
+    func setQuality(_ quality: CodecQuality) { self.quality = quality }
     var sampleRate: Double? = 48000
-    var huawei: Set<String> = []
-    func isHuawei(address: String) -> Bool { huawei.contains(address) }
+    var bitDepth: Int? = 24
+    func maker(address: String) -> Int? { makers[address] }
 
     var linked = false
     func isLinked(address: String) -> Bool { linked }
@@ -63,6 +71,9 @@ final class FakeAudioRouter: SystemAudioRouting {
 
     func requestAccess(_ done: @escaping @MainActor (Bool) -> Void) { done(grants) }
     var sounds: [AudioObjectID: Bool] = [:]
+    var silence = TimeInterval.infinity
+    private(set) var listened = 0
+    func listen(for time: TimeInterval) { listened += 1 }
     func route(to sink: (any SystemAudioSink)?) { self.sink = sink }
     func appSounds() -> [AudioObjectID: Bool] { sounds }
 }

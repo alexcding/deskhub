@@ -8,6 +8,18 @@ struct PairedHeadphones: Equatable, Identifiable {
     let name: String
 }
 
+enum BluetoothAddress {
+    /// "00-11-22-AA-BB-CC" from the UID of an audio device, "00-11-22-AA-BB-CC:output"; nil for
+    /// anything not Bluetooth.
+    static func of(deviceUID uid: String) -> String? {
+        let address = uid.prefix(17)
+        guard address.count == 17, uid.dropFirst(17).first.map({ $0 == ":" || $0 == "-" }) ?? true,
+              address.split(separator: "-", omittingEmptySubsequences: false)
+                  .allSatisfy({ $0.count == 2 && $0.allSatisfy(\.isHexDigit) }) else { return nil }
+        return address.uppercased()
+    }
+}
+
 @MainActor
 protocol BluetoothHeadphoneService: AnyObject {
     func paired() -> [PairedHeadphones]

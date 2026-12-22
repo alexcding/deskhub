@@ -6,8 +6,8 @@ import Synchronization
 import Testing
 @testable import DeskHub
 
-@Suite("L2HC protocol")
-struct L2HCProtocolTests {
+@Suite("Headphone protocols")
+struct HeadphoneProtocolTests {
     @Test func handshakeFramesEndWithTheirChecksum() {
         for message in HuaweiHandshake.opening {
             #expect(message[0] == 0x3F)
@@ -34,35 +34,24 @@ struct L2HCProtocolTests {
 
     /// What a FreeClip 2 answered: two endpoints listed, L2HC at an unlisted third.
     @Test func findsTheUnlistedL2HCEndpoint() {
-        let listed = AVDTP.freeSinks(in: [0x04, 0x08, 0x24, 0x08])
+        let listed = AVDTP.sinks(in: [0x04, 0x08, 0x24, 0x08]).map(\.number)
         #expect(listed == [1, 9])
         #expect(L2HCCodec().unlistedEndpoints(listed: listed) == [25])
         #expect(L2HCCodec().unlistedEndpoints(listed: [2, 10]) == [26])
         #expect(L2HCCodec().unlistedEndpoints(listed: []) == [])
     }
 
-    @Test func skipsEndpointsInUseAndSources() {
-        #expect(AVDTP.freeSinks(in: [0x06, 0x08, 0x24, 0x00, 0x28]) == [])
+    @Test func tellsTheSinksInUseAndLeavesSourcesOut() {
+        let sinks = AVDTP.sinks(in: [0x06, 0x08, 0x24, 0x00, 0x0C, 0x08, 0x28])
+        #expect(sinks.map(\.number) == [1, 3])
+        #expect(sinks.map(\.isInUse) == [true, false])
     }
 
-    @Test func choosesThe48kHzConfiguration() throws {
-        let codec = try #require(AVDTP.mediaCodec(in: [1, 0, 7, 12, 0, 0xFF, 0x7D, 2, 0, 0, 0x37, 0x4C, 2, 0x14, 1, 0x60]))
-        let stream = L2HCCodec().stream(for: codec)
-        #expect(stream?.sampleRate == 48000)
-        #expect(stream?.configuration == [0, 0xFF, 0x7D, 2, 0, 0, 0x37, 0x4C, 2, 4, 1, 0x60])
-    }
-
-    @Test(arguments: [
-        [0, 2, 0x80, 1, 0x8C, 0x82, 0xEE, 0],                        // AAC
-        [0, 0xFF, 0x7D, 2, 0, 0, 0x36, 0x4C, 1, 4, 1, 0xF0],          // the older L2HC
-        [0, 0xFF, 0x7D, 2, 0, 0, 0x37, 0x4C, 2, 0x10, 1, 0x60],       // 96 kHz only
-    ] as [[UInt8]])
-    func refusesOtherCodecs(codec: [UInt8]) {
-        #expect(L2HCCodec().stream(for: codec) == nil)
-    }
-
-    @Test func truncatedCapabilitiesHaveNoCodec() {
-        #expect(AVDTP.mediaCodec(in: [1, 0, 7, 12, 0, 0xFF]) == nil)
+    @Test func capabilitiesHoldTheCodec() {
+        let codec: [UInt8] = [0, 0xFF, 0x7D, 2, 0, 0, 0x37, 0x4C, 2, 0x14, 1, 0x60]
+        #expect(AVDTP.capabilities(codec: codec) == [1, 0, 7, 12] + codec)
+        #expect(AVDTP.mediaCodec(in: AVDTP.capabilities(codec: codec)) == codec)
+        #expect(AVDTP.mediaCodec(in: [1, 0, 7, 12, 0, 0xFF]) == nil)  // cut off
     }
 
     @Test func packetsCarrySequenceAndTime() {
@@ -81,30 +70,49 @@ struct L2HCProtocolTests {
         #expect(split.map { $0[12] } == [1, 0])
     }
 
-    /// The checksums open-l2hc publishes for its benchmark, whose pseudorandom input this repeats.
-    @Test(arguments: [
-        (400, 0xFFDB_7911_D6E2_D004), (660, 0x5690_E5D6_5BEE_0EED), (800, 0xDC4A_53DA_C158_705D),
-        (880, 0x6694_DCD4_3FDD_4446), (1200, 0x340D_01F1_ABDD_DE50),
-    ] as [(Int, UInt64)])
-    func encoderMatchesItsOriginal(bytes: Int, checksum: UInt64) throws {
+    /// Sounds decoded again, a block and what the window looks ahead later. Louder than `noise` (dB below
+    /// the sound) is a mistake.
+    @Test(arguments: [(660, 62.0), (320, 40.0), (1200, 75.0), (120, 5.0)])
+    func encoderKeepsTheSound(bytes: Int, noise: Double) throws {
         let encoder = try #require(l2hc_encoder_create())
         defer { l2hc_encoder_destroy(encoder) }
-        // The seed runs on through the sizes, 500 frames each.
+        // Chords on the left, one note and some hiss on the right.
         var seed: UInt32 = 23
-        func block() -> [Float] {
-            (0..<960).map { _ in
-                seed = seed &* 1_664_525 &+ 1_013_904_223
-                return Float(Int32(bitPattern: seed)) / 4_294_967_296
-            }
+        let pcm = (0..<(12 * 480)).flatMap { index -> [Float] in
+            let time = Float(index) * 2 * .pi / 48000
+            seed = seed &* 1_664_525 &+ 1_013_904_223
+            let hiss = Float(Int32(bitPattern: seed)) / 2_147_483_648 * 0.002
+            return [0.2 * sin(440 * time) + 0.15 * sin(554.4 * time) + 0.1 * sin(5000 * time), 0.3 * sin(660 * time) + hiss]
         }
-        for _ in 0..<(500 * [400, 660, 800, 880, 1200].firstIndex(of: bytes)!) { _ = block() }
-        var frame = [UInt8](repeating: 0, count: bytes)
-        var hash: UInt64 = 0
-        for _ in 0..<500 {
-            #expect(l2hc_encoder_encode(encoder, block(), Int32(bytes), &frame))
-            for byte in frame { hash = (hash << 5 | hash >> 59) ^ UInt64(byte) }
+        var decoder = L2HCDecoder(), decoded: [Double] = []
+        for start in stride(from: 0, to: pcm.count, by: 960) {
+            var frame = [UInt8](repeating: 0xFF, count: bytes)
+            #expect(l2hc_encoder_encode(encoder, Array(pcm[start..<(start + 960)]), Int32(bytes), &frame))
+            let block = decoder.decode(frame)
+            decoded += try #require(block)
         }
-        #expect(hash == checksum)
+        let late = 2 * (480 - 194)
+        var sound = 0.0, error = 0.0
+        for index in 1920..<(decoded.count - 960) {
+            let original = Double(pcm[index - late])
+            sound += original * original
+            error += (decoded[index] - original) * (decoded[index] - original)
+        }
+        #expect(10 * log10(sound / error) > noise)
+    }
+
+    /// Any sound at any size makes a frame that holds together.
+    @Test func encoderFitsEverySize() throws {
+        let encoder = try #require(l2hc_encoder_create())
+        defer { l2hc_encoder_destroy(encoder) }
+        var random = SystemRandomNumberGenerator()
+        for bytes in stride(from: 120, through: 1200, by: 27) {
+            let level = Float.random(in: 0...1, using: &random), isTone = bytes.isMultiple(of: 2)
+            let block = (0..<960).map { isTone ? ($0 / 48 % 2 == 0 ? 1 : -1) : level * .random(in: -1...1, using: &random) }
+            var frame = [UInt8](repeating: 0xFF, count: bytes)
+            #expect(l2hc_encoder_encode(encoder, block, Int32(bytes), &frame))
+            #expect(L2HCDecoder.values(in: frame) != nil)
+        }
     }
 
     @Test func encoderRefusesWhatItCannotEncode() throws {
@@ -134,8 +142,10 @@ struct L2HCProtocolTests {
     }
 
     @Test func bitrateFollowsTheLink() {
-        var bitrate = BitrateLadder(steps: [528, 256], blocksPerSecond: 100)
-        func run(_ waiting: Int, _ frames: Int) { for _ in 0..<frames { bitrate.observe(waiting: waiting) } }
+        var bitrate = BitrateLadder(.auto([528, 256]), sampleRate: 48000)
+        func run(_ waiting: Int, _ frames: Int) {
+            for _ in 0..<frames { bitrate.observe(waiting: waiting * 480, after: 480) }
+        }
         run(2, 1000)
         #expect(bitrate.kbps == 528)
         run(3, 1)
@@ -166,7 +176,7 @@ struct L2HCProtocolTests {
     }
 
     @Test func queueKeepsOrderWhenTheSocketIsBusy() {
-        var queue = SendQueue(blocksPerSecond: 100)
+        var queue = SendQueue(sampleRate: 48000)
         var out: [UInt8] = []
         var room = 0
         func send(_ bytes: ArraySlice<UInt8>) -> Int {
@@ -175,8 +185,9 @@ struct L2HCProtocolTests {
             room -= taken
             return taken == 0 ? -1 : taken
         }
-        #expect(queue.append([[1, 2, 3], [4]]) == 0)
-        #expect(queue.append([[5, 6]]) == 0)
+        func append(_ packets: [[UInt8]]) -> Int { queue.append(packets, samples: 480) }
+        #expect(append([[1, 2, 3], [4]]) == 0)
+        #expect(append([[5, 6]]) == 0)
         #expect(queue.flush(send) == 0)
         room = 2
         #expect(queue.flush(send) == 0)
@@ -184,19 +195,20 @@ struct L2HCProtocolTests {
         #expect(queue.flush(send) == 1)
         #expect(out == [1, 2, 3, 4, 5])
         // Too many waiting: the oldest go, except the one already begun.
-        for value in UInt8(10)..<25 { #expect(queue.append([[value]]) == 0) }
-        #expect(queue.append([[25]]) == 11)
-        #expect(queue.count == 6)
+        for value in UInt8(10)..<39 { #expect(append([[value]]) == 0) }
+        #expect(append([[39]]) == 25)
+        #expect(queue.samples == 6 * 480)
         room = 100
         #expect(queue.flush(send) == 6)
-        #expect(out == [1, 2, 3, 4, 5, 6, 21, 22, 23, 24, 25])
+        #expect(out == [1, 2, 3, 4, 5, 6, 35, 36, 37, 38, 39])
         // Stopping keeps only what has begun.
-        _ = queue.append([[20, 21]])
-        _ = queue.append([[22]])
+        #expect(queue.isEmpty && queue.samples == 0)
+        _ = append([[20, 21]])
+        _ = append([[22]])
         room = 1
         _ = queue.flush(send)
         queue.clear()
-        #expect(queue.count == 1)
+        #expect(queue.samples == 480)
     }
 
     /// bluetoothd reads up to an MTU from the socket, a byte stream, and sends that as one packet:
@@ -208,7 +220,7 @@ struct L2HCProtocolTests {
         let socket = L2CAPSocket(fd: fds[0], outMTU: 895)
         defer { socket.close() }
         let encoder = try #require(L2HCBlockEncoder(mtu: 895))
-        let sender = HeadphoneSender(socket: socket, encoder: encoder, sampleRate: 48000, steps: [528, 256])
+        let sender = HeadphoneSender(socket: socket, encoder: encoder, sampleRate: 48000, quality: .auto([528, 256]))
         defer { sender.stop() }
         sender.begin(sampleRate: 48000)
         sender.setOpen(true)
@@ -242,16 +254,12 @@ struct L2HCProtocolTests {
         #expect(stride(from: 20000, to: 80000, by: 2).allSatisfy { abs(output[$0] + output[$0 + 1]) < 0.001 })
     }
 
-    @Test func recognisesHuaweiHeadphones() {
-        #expect(L2HCHeadphones.address(ofDeviceUID: "00-11-22-AA-BB-CC:output") == "00-11-22-AA-BB-CC")
-        #expect(L2HCHeadphones.address(ofDeviceUID: "00-11-22-aa-bb-cc-tacl") == "00-11-22-AA-BB-CC")
-        #expect(L2HCHeadphones.address(ofDeviceUID: "BuiltInSpeakerDevice") == nil)
-        #expect(L2HCHeadphones.address(ofDeviceUID: "00-11-22-AA-BB-ZZ:output") == nil)
-        #expect(L2HCHeadphones.isSupported(.make(1, "00-11-22-AA-BB-CC:output", name: "HUAWEI FreeClip 2", outputs: 2), isHuawei: { _ in false }))
-        #expect(!L2HCHeadphones.isSupported(.make(1, "00-11-22-AA-BB-CC:output", name: "AirPods Pro", outputs: 2), isHuawei: { _ in false }))
-        #expect(L2HCHeadphones.isSupported(.make(1, "00-11-22-AA-BB-CC:output", name: "My earbuds", outputs: 2),
-                                           isHuawei: { $0 == "00-11-22-AA-BB-CC" }))
-        #expect(!L2HCHeadphones.isSupported(.make(1, "usb", name: "HUAWEI USB Headset", outputs: 2), isHuawei: { _ in false }))
+    @Test func findsTheAddressInADevicesUID() {
+        #expect(BluetoothAddress.of(deviceUID: "00-11-22-AA-BB-CC:output") == "00-11-22-AA-BB-CC")
+        #expect(BluetoothAddress.of(deviceUID: "00-11-22-aa-bb-cc-tacl") == "00-11-22-AA-BB-CC")
+        #expect(BluetoothAddress.of(deviceUID: "BuiltInSpeakerDevice") == nil)
+        #expect(BluetoothAddress.of(deviceUID: "00-11-22-AA-BB-ZZ:output") == nil)
+        #expect(BluetoothAddress.of(deviceUID: "00-11-22-AA-BB-CCD:output") == nil)
     }
 
     /// With a sink, the mix goes there and the output device stays silent.
@@ -266,18 +274,18 @@ struct L2HCProtocolTests {
         }
         let sink = Sink()
         let mixer = AppMixer(gains: [AppGain(0.5), AppGain(1)], levels: Levels(), sampleRate: 48000, sink: sink)
-        func list(_ buffers: Int, _ value: Float) -> UnsafeMutableAudioBufferListPointer {
+        func list(_ buffers: Int, _ value: Float, channels: UInt32 = 2) -> UnsafeMutableAudioBufferListPointer {
             let list = AudioBufferList.allocate(maximumBuffers: buffers)
             for index in 0..<buffers {
                 let data = UnsafeMutablePointer<Float>.allocate(capacity: 8)
                 data.initialize(repeating: value, count: 8)
-                list[index] = AudioBuffer(mNumberChannels: 2, mDataByteSize: 32, mData: data)
+                list[index] = AudioBuffer(mNumberChannels: channels, mDataByteSize: channels * 16, mData: data)
             }
             return list
         }
-        let input = list(2, 0.2), output = list(1, 0)
+        let input = list(2, 0.2), output = list(1, 0), mono = list(1, 0, channels: 1)
         defer {
-            for list in [input, output] {
+            for list in [input, output, mono] {
                 list.forEach { $0.mData?.deallocate() }
                 free(list.unsafeMutablePointer)
             }
@@ -287,6 +295,15 @@ struct L2HCProtocolTests {
         #expect(sink.samples.allSatisfy { abs($0 - 0.3) < 0.0001 })
         let played = UnsafeBufferPointer(start: output[0].mData!.assumingMemoryBound(to: Float.self), count: 8)
         #expect(played.allSatisfy { $0 == 0 })
+        // In stereo even if the output has one channel.
+        sink.samples = []
+        for tap in input {
+            let samples = tap.mData!.assumingMemoryBound(to: Float.self)
+            for frame in 0..<4 { samples[frame * 2 + 1] = -0.2 }
+        }
+        mixer.render(input: input, output: mono)
+        #expect(sink.samples.count == 8)
+        #expect(sink.samples.enumerated().allSatisfy { abs($1 - ($0 % 2 == 0 ? 0.3 : -0.3)) < 0.0001 })
     }
 
     @Test func separatesMessagesThatArriveTogether() {
@@ -301,6 +318,12 @@ struct L2HCProtocolTests {
         #expect(AVDTP.messages(in: [0x10, 0x0D, 100]).map(\.body) == [[100]])
         #expect(AVDTP.messages(in: [0x14, 0x02, 1]).isEmpty)
         #expect(AVDTP.messages(in: []).isEmpty)
+        // A refusal of something else, as some headphones send first, then the answer.
+        let refused = AVDTP.messages(in: [0x33, 0x02, 0x12, 0x32, 0x01, 0x04, 0x08])
+        #expect(refused.map(\.kind) == [.reject, .accept])
+        #expect(refused.map(\.body) == [[0x12], [0x04, 0x08]])
+        // A refused configuration also tells the part it is about.
+        #expect(AVDTP.messages(in: [0x43, 0x03, 7, 0x29, 0x62, 0x07]).map(\.body) == [[7, 0x29], []])
     }
 
     @Test func readsDelayReports() {
@@ -325,5 +348,88 @@ struct L2HCProtocolTests {
         var damaged = off
         damaged[8] = 1
         #expect(HuaweiSettings.lowLatency(in: damaged) == nil)
+    }
+}
+
+/// Reads the part of L2HC the encoder writes, from the format's description.
+private struct L2HCDecoder {
+    private static let edges = [0, 1, 2, 4, 6, 10, 14, 18, 26, 34, 42, 50, 62, 74, 86, 98, 112, 128, 144, 160, 176, 196, 216,
+                                236, 256, 280, 304, 328, 352, 384, 416, 448, 480]
+    private static let window: [Double] = {
+        func ramp(_ x: Double, _ start: Double, _ length: Double) -> Double { pow(sin(.pi / 2 * min(max((x - start) / length, 0), 1)), 2) }
+        let w = (0..<960).map { index in
+            let x = Double(index) + 0.5
+            return (0.5 * ramp(x, 144, 58) + 0.5 * ramp(x, 202, 72)) * (1 - 0.5 * ramp(x, 682, 84) - 0.5 * ramp(x, 702, 50))
+        }
+        return w.indices.map { index in
+            let i = index % 480
+            return w[index] / (w[i] * w[959 - i] + w[480 + i] * w[479 - i]).squareRoot()
+        }
+    }()
+    /// One turn in 1920 steps.
+    private static let cosines = (0..<3840).map { cos(Double($0) * .pi / 1920) }
+    private var tail = [Double](repeating: 0, count: 960)
+
+    /// Left and right values by frequency; nil if the frame is wrong.
+    static func values(in frame: [UInt8]) -> [[Double]]? {
+        var position = 0
+        func read(_ count: Int) -> Int {
+            var value = 0
+            for _ in 0..<count {
+                value = value << 1 | (position < frame.count * 8 ? Int(frame[position / 8] >> (7 - position % 8) & 1) : 0)
+                position += 1
+            }
+            return value
+        }
+        guard read(8) == 0x2E << 1 else { return nil }
+        let isMidSide = read(1) == 1, gain = read(5), eighths = read(3)
+        guard read(3) == 4, read(1) == 0 else { return nil }
+        let bands = edges.indices.dropLast(), widths = bands.map { edges[$0 + 1] - edges[$0] }
+        var depths: [[Int]] = [], steps: [[Int]] = []
+        for _ in 0..<2 {
+            var depth = bands.map { _ in max(read(5) - gain, 0) }, step = bands.map { _ in gain - 8 }
+            var coarser = bands.reduce(0) { $0 + (depth[$1] > 0 ? widths[$1] : 0) } * eighths / 8
+            for band in bands.reversed() where coarser > 0 && depth[band] > 0 {
+                depth[band] -= 1
+                step[band] += 1
+                coarser -= widths[band]
+            }
+            depths.append(depth)
+            steps.append(step)
+        }
+        guard read(12) == 3 << 6 | 3, !depths.joined().contains(2) else { return nil }
+        var values: [[Double]] = []
+        for (depth, step) in zip(depths, steps) {
+            var sizes = [Int](repeating: 0, count: 480)
+            for band in bands where depth[band] >= 3 { for k in edges[band]..<edges[band + 1] { sizes[k] = read(3) << (depth[band] - 3) } }
+            for band in bands where depth[band] > 3 { for k in edges[band]..<edges[band + 1] { sizes[k] |= read(depth[band] - 3) } }
+            for band in bands where depth[band] == 1 { for k in edges[band]..<edges[band + 1] { sizes[k] = read(1) } }
+            values.append(bands.flatMap { band in
+                (edges[band]..<edges[band + 1]).map { k in
+                    sizes[k] == 0 ? 0 : (read(1) == 1 ? 1 : -1) * Double(sizes[k]) * pow(2, Double(step[band]))
+                }
+            })
+        }
+        guard position <= frame.count * 8 else { return nil }
+        while position < frame.count * 8 { guard read(1) == 0 else { return nil } }
+        guard isMidSide else { return values }
+        return [zip(values[0], values[1]).map(+), zip(values[0], values[1]).map(-)]
+    }
+
+    /// The next 480 samples of both sides.
+    mutating func decode(_ frame: [UInt8]) -> [Double]? {
+        guard let values = Self.values(in: frame) else { return nil }
+        var pcm = [Double](repeating: 0, count: 960)
+        for side in 0..<2 {
+            var wave = [Double](repeating: 0, count: 960)
+            for (k, value) in values[side].enumerated() where value != 0 {
+                for n in 0..<960 { wave[n] += value * Self.cosines[(2 * n + 481) * (2 * k + 1) % 3840] }
+            }
+            for n in 0..<480 {
+                pcm[2 * n + side] = (tail[2 * n + side] + wave[n] * Self.window[959 - n]) * 2 / 8_388_608
+                tail[2 * n + side] = wave[480 + n] * Self.window[479 - n]
+            }
+        }
+        return pcm
     }
 }
