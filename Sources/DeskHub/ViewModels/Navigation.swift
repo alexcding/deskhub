@@ -33,7 +33,7 @@ enum SettingsSection: String, CaseIterable, Identifiable {
 
 /// The tabs of the panel.
 enum PanelTab: String, CaseIterable, Identifiable {
-    case home, sound, displays, lightBar, pcs
+    case home, sound, headphones, displays, lightBar, pcs
 
     var id: String { rawValue }
 
@@ -41,6 +41,7 @@ enum PanelTab: String, CaseIterable, Identifiable {
         switch self {
         case .home: return "Home"
         case .sound: return "Sound"
+        case .headphones: return "Headphones"
         case .displays: return "Displays"
         case .lightBar: return "Light Bar"
         case .pcs: return "PCs"
@@ -52,6 +53,7 @@ enum PanelTab: String, CaseIterable, Identifiable {
         switch self {
         case .home: return "square.grid.2x2"
         case .sound: return "speaker.wave.2"
+        case .headphones: return "headphones"
         case .displays: return "display"
         case .lightBar: return "lamp.desk"
         case .pcs: return "desktopcomputer"
@@ -64,7 +66,7 @@ extension PanelTab {
     var settingsSection: SettingsSection {
         switch self {
         case .home: return .general
-        case .sound: return .sound
+        case .sound, .headphones: return .sound
         case .displays: return .displays
         case .lightBar: return .lightBar
         case .pcs: return .pcs

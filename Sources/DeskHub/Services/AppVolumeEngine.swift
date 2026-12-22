@@ -22,7 +22,7 @@ protocol AppVolumeService: AnyObject {
 /// and the output device can rest. A tapped app is silent while IO is stopped, so the first
 /// moment of a sound may be lost when it starts.
 @MainActor
-final class AppVolumeEngine: AppVolumeService {
+final class AppVolumeEngine: AppVolumeService, SystemAudioRouting {
     /// How long IO keeps running after the last tapped app stopped playing.
     static let idleStop: TimeInterval = 10
     /// How long after returning to full volume an app's tap is removed: a drag that touches
@@ -48,6 +48,8 @@ final class AppVolumeEngine: AppVolumeService {
     /// failures in a row, and when to try again. Building one can block for seconds, so a
     /// failing one isn't retried every tick.
     private var retry: (key: String, failures: Int, after: Date)?
+    /// Where all of the Mac's sound goes instead of the output device; nil normally.
+    private(set) var sink: (any SystemAudioSink)?
 
     init(settings: Settings) {
         self.settings = settings
@@ -82,7 +84,11 @@ final class AppVolumeEngine: AppVolumeService {
     // MARK: AppVolumeService
 
     func apps() -> [AudioApp] {
-        AudioApp.group(AudioProcesses.current(), excluding: ownBundleID.map { [$0] } ?? [])
+        apps(from: AudioProcesses.current())
+    }
+
+    private func apps(from processes: [AudioClientProcess]) -> [AudioApp] {
+        AudioApp.group(processes, excluding: ownBundleID.map { [$0] } ?? [])
     }
 
     func volume(of appID: String) -> Double {
@@ -118,12 +124,36 @@ final class AppVolumeEngine: AppVolumeService {
         }
     }
 
+    /// Sends all of the Mac's sound to `sink` instead of the output device, still at each app's
+    /// volume; nil plays it on the output device again. DeskHub's own sound (the redirect)
+    /// always stays on its device.
+    func route(to sink: (any SystemAudioSink)?) {
+        guard sink !== self.sink else { return }
+        self.sink = sink
+        reconcile(forceRebuild: true)
+        // Nothing is playing yet: the sink can rest.
+        if let sink, !isRunning { sink.end() }
+    }
+
+    func appSounds() -> [AudioObjectID: Bool] {
+        let own = AudioProcesses.own
+        let others = AudioProcesses.current().filter { $0.app != nil && $0.object != own }
+        return Dictionary(others.map { ($0.object, $0.isPlaying) }, uniquingKeysWith: { a, _ in a })
+    }
+
+    func requestAccess(_ done: @escaping @MainActor (Bool) -> Void) {
+        AudioCapturePermission.requestAccess { [weak self] granted in
+            self?.access = AudioCapturePermission.status
+            done(granted)
+        }
+    }
+
     // MARK: Keeping the taps in line
 
     /// Call once a second: restarts stalled audio, stops IO once tapped apps have been quiet a
     /// while, and notices a permission granted in System Settings.
     func tick() {
-        guard session != nil || gains.values.contains(where: { $0.value < 1 }) else { return }
+        guard session != nil || sink != nil || gains.values.contains(where: { $0.value < 1 }) else { return }
         if let session, session.isRunning {
             let sequence = levels.sequence.load(ordering: .acquiring)
             if sequence != session.lastSequence {
@@ -150,24 +180,32 @@ final class AppVolumeEngine: AppVolumeService {
         // Apps put back to full volume keep their tap a moment, but never get a new one.
         let held = Set(releasedAt.keys).intersection(session?.appIDs ?? [])
         let wanted = Set(gains.filter { $0.value.value < 1 }.map(\.key)).union(held)
-        let status = wanted.isEmpty ? access : AudioCapturePermission.status
+        let isNeeded = !wanted.isEmpty || sink != nil
+        let status = isNeeded ? AudioCapturePermission.status : access
         if status != access {
             access = status
             Log.write("app volume: audio capture access \(status)")
         }
-        guard !wanted.isEmpty, access == .granted else { return teardown() }
+        guard isNeeded, access == .granted else { return teardown() }
 
-        let targets = apps().filter { wanted.contains($0.id) }
-        guard !targets.isEmpty,
+        let running = AudioProcesses.current()
+        let targets = apps(from: running).filter { wanted.contains($0.id) }
+        guard !targets.isEmpty || sink != nil,
               let output = AudioSystem.defaultDevice(input: false), output.outputChannels > 0,
               !output.uid.hasPrefix(AudioSystem.aggregateUIDPrefix) else { return teardown() }
-        listen(to: targets.flatMap(\.processes))
+        // With a sink, one more tap takes everything that isn't DeskHub or an app with its own tap.
+        let own = AudioProcesses.own
+        let others = running.filter { $0.object != own }
+        let excluded = sink == nil ? [] : (targets.flatMap(\.processes) + (own.map { [$0] } ?? [])).sorted()
+        listen(to: sink == nil ? targets.flatMap(\.processes) : others.map(\.object))
 
         var rebuild = forceRebuild
         if let session, session.output.uid == output.uid, session.appIDs == targets.map(\.id),
-           AudioSystem.deviceIDs().contains(session.aggregate) {
+           session.sink === sink, AudioSystem.deviceIDs().contains(session.aggregate),
+           sink == nil || AudioSystem.sampleRate(session.aggregate) == session.sampleRate {
             // Same apps and output: follow helpers starting and quitting in place.
-            let processes = Dictionary(targets.map { ($0.id, $0.processes) }, uniquingKeysWith: { a, _ in a })
+            var processes = Dictionary(targets.map { ($0.id, $0.processes) }, uniquingKeysWith: { a, _ in a })
+            processes[Session.restID] = excluded
             for tap in session.taps where !tap.failed {
                 if let current = processes[tap.appID], current != tap.processes {
                     tap.update(processes: current)
@@ -180,14 +218,14 @@ final class AppVolumeEngine: AppVolumeService {
             rebuild = true
         }
         if rebuild {
-            let key = output.uid + "|" + targets.map(\.id).joined(separator: ",")
+            let key = output.uid + (sink == nil ? "|" : "|all|") + targets.map(\.id).joined(separator: ",")
             if forceRebuild || retry == nil || retry?.key != key || now >= retry!.after {
-                replaceSession(with: targets, output: output, key: key)
+                replaceSession(with: targets, excluded: excluded, output: output, key: key)
             }
         }
         guard let session else { return }
 
-        if targets.contains(where: \.isPlaying) {
+        if sink == nil ? targets.contains(where: \.isPlaying) : others.contains(where: \.isPlaying) {
             session.lastPlaying = now
             if !session.isRunning {
                 session.startIO()
@@ -207,11 +245,12 @@ final class AppVolumeEngine: AppVolumeService {
     /// Builds the new session before taking the old one down, so the apps stay muted at the
     /// source throughout: a rebuild is a brief gap, never a burst at full volume. If the new one
     /// can't be built, the old one stays while it still plays to this output (and hasn't stalled).
-    private func replaceSession(with targets: [AudioApp], output: AudioDevice, key: String) {
+    private func replaceSession(with targets: [AudioApp], excluded: [AudioObjectID], output: AudioDevice, key: String) {
         let old = session
-        guard let new = Session.make(for: targets, output: output, gain: gain(for:), levels: levels) else {
+        guard let new = Session.make(for: targets, excluded: excluded, output: output, gain: gain(for:),
+                                     levels: levels, sink: sink) else {
             noteFailure(key)
-            if let old, old.stalled || old.output.uid != output.uid
+            if let old, old.stalled || old.sink !== sink || old.output.uid != output.uid
                 || !AudioSystem.deviceIDs().contains(old.aggregate) {
                 endSession()
             }
@@ -319,8 +358,15 @@ private final class Session {
         }
     }
 
+    /// `Tap.appID` of the tap on everything without a tap of its own; its processes are the ones
+    /// it leaves out.
+    static let restID = ""
+
     let output: AudioDevice
     let aggregate: AudioDeviceID
+    let sampleRate: Double
+    /// Takes the mix in place of the output device.
+    let sink: (any SystemAudioSink)?
     /// The apps the session was built for, in order; an app whose tap failed has none in `taps`.
     let appIDs: [String]
     let taps: [Tap]
@@ -335,13 +381,15 @@ private final class Session {
 
     private var ioProc: AudioDeviceIOProcID? { unsafeBitCast(ioProcBits, to: AudioDeviceIOProcID?.self) }
 
-    var isIncomplete: Bool { taps.count < appIDs.count }
+    var isIncomplete: Bool { taps.count < appIDs.count + (sink == nil ? 0 : 1) }
 
     private let levels: Levels
 
     private init(output: AudioDevice, aggregate: AudioDeviceID, appIDs: [String], taps: [Tap],
-                 ioProc: AudioDeviceIOProcID, levels: Levels) {
+                 ioProc: AudioDeviceIOProcID, levels: Levels, sampleRate: Double, sink: (any SystemAudioSink)?) {
         self.levels = levels
+        self.sampleRate = sampleRate
+        self.sink = sink
         self.output = output
         self.aggregate = aggregate
         self.appIDs = appIDs
@@ -352,9 +400,10 @@ private final class Session {
     /// Taps the apps and wraps the taps and the output in an aggregate device with an IO proc
     /// installed (not started). An app that can't be tapped (it may have just quit) is left
     /// out (`isIncomplete`). nil, with nothing left behind, if no app could be tapped or a
-    /// later step fails.
-    static func make(for apps: [AudioApp], output: AudioDevice, gain: (AudioApp) -> AppGain,
-                     levels: Levels) -> Session? {
+    /// later step fails. With a `sink`, another tap takes everything but the `excluded`
+    /// processes, and the mix goes to the sink instead of the output.
+    static func make(for apps: [AudioApp], excluded: [AudioObjectID], output: AudioDevice,
+                     gain: (AudioApp) -> AppGain, levels: Levels, sink: (any SystemAudioSink)?) -> Session? {
         var taps: [Tap] = []
         var gains: [AppGain] = []
         var tapped: [String] = []
@@ -363,28 +412,36 @@ private final class Session {
             taps.forEach { AudioHardwareDestroyProcessTap($0.id) }
             return nil
         }
-        for app in apps {
-            let description = CATapDescription(stereoMixdownOfProcesses: app.processes)
-            description.name = "DeskHub \(app.name)"
+        func tap(_ description: CATapDescription, id: String, name: String, processes: [AudioObjectID], gain: AppGain) {
+            description.name = "DeskHub \(name)"
             description.isPrivate = true
             description.muteBehavior = .muted
             var tapID = AudioObjectID(kAudioObjectUnknown)
             let status = AudioHardwareCreateProcessTap(description, &tapID)
             guard status == noErr, tapID != kAudioObjectUnknown else {
-                Log.write("app volume: could not tap \(app.name) (error \(status))")
-                continue
+                Log.write("app volume: could not tap \(name) (error \(status))")
+                return
             }
             let uid = (try? AudioHardwareTap(id: tapID).uid) ?? description.uuid.uuidString
-            taps.append(Tap(appID: app.id, id: tapID, uid: uid, processes: app.processes, description: description))
-            gains.append(gain(app))
-            tapped.append(app.name)
+            taps.append(Tap(appID: id, id: tapID, uid: uid, processes: processes, description: description))
+            gains.append(gain)
+            tapped.append(name)
+        }
+        for app in apps {
+            tap(CATapDescription(stereoMixdownOfProcesses: app.processes), id: app.id, name: app.name,
+                processes: app.processes, gain: gain(app))
+        }
+        if sink != nil {
+            tap(CATapDescription(stereoGlobalTapButExcludeProcesses: excluded), id: restID, name: "all other sound",
+                processes: excluded, gain: AppGain(1))
         }
         guard !taps.isEmpty else { return fail("no app could be tapped") }
         guard let aggregate = AudioSystem.createTapAggregate(output: output, tapUIDs: taps.map(\.uid)) else {
             return fail("could not combine the taps with \(output.name)")
         }
 
-        let mixer = AppMixer(gains: gains, levels: levels, sampleRate: AudioSystem.sampleRate(aggregate))
+        let sampleRate = AudioSystem.sampleRate(aggregate)
+        let mixer = AppMixer(gains: gains, levels: levels, sampleRate: sampleRate, sink: sink)
         var ioProc: AudioDeviceIOProcID?
         let status = AudioDeviceCreateIOProcIDWithBlock(&ioProc, aggregate, nil) { _, inputData, _, outputData, _ in
             mixer.render(
@@ -400,10 +457,10 @@ private final class Session {
         AudioSystem.useOnlyLastInputStreams(aggregate, ioProc: ioProc, count: taps.count)
 
         let streams = (try? AudioHardwareDevice(id: aggregate).inputStreamConfiguration.map(\.mNumberChannels)) ?? []
-        Log.write("app volume: tapping \(tapped.joined(separator: ", ")) → \(output.name) · "
-            + "\(formatSampleRate(AudioSystem.sampleRate(aggregate))), input streams \(streams)")
+        Log.write("app volume: tapping \(tapped.joined(separator: ", ")) → \(sink == nil ? output.name : "headphones") · "
+            + "\(formatSampleRate(sampleRate)), input streams \(streams)")
         return Session(output: output, aggregate: aggregate, appIDs: apps.map(\.id), taps: taps, ioProc: ioProc,
-                       levels: levels)
+                       levels: levels, sampleRate: sampleRate, sink: sink)
     }
 
     func startIO() {
@@ -411,6 +468,7 @@ private final class Session {
         isRunning = status == noErr
         lastSequence = levels.sequence.load(ordering: .acquiring)
         lastProgress = Date()
+        if isRunning { sink?.begin(sampleRate: sampleRate) }
         Log.write(isRunning ? "app volume: playing" : "app volume: could not start (error \(status))")
     }
 
@@ -418,6 +476,7 @@ private final class Session {
         guard isRunning else { return }
         AudioDeviceStop(aggregate, ioProc)
         isRunning = false
+        sink?.end()
         Log.write("app volume: idle")
     }
 
@@ -454,6 +513,8 @@ final class AppMixer: @unchecked Sendable {
     private let gains: [AppGain]
     private let levels: Levels
     private let framesPerReport: Int
+    /// Takes the mix in place of the output, which is then left silent.
+    private let sink: (any SystemAudioSink)?
     /// The gain each tap ended the last buffer at.
     private let applied: UnsafeMutablePointer<Float>
 
@@ -463,7 +524,8 @@ final class AppMixer: @unchecked Sendable {
     /// Frames read across all taps, for the input average.
     private var inputFrames = 0
 
-    init(gains: [AppGain], levels: Levels, sampleRate: Double) {
+    init(gains: [AppGain], levels: Levels, sampleRate: Double, sink: (any SystemAudioSink)? = nil) {
+        self.sink = sink
         self.gains = gains
         self.levels = levels
         framesPerReport = max(1, Int((sampleRate > 0 ? sampleRate : 48000) / 10))
@@ -530,6 +592,15 @@ final class AppMixer: @unchecked Sendable {
             let r = right.map { $0.samples[index * $0.stride] } ?? l
             outputSum += Double(l * l + r * r)
             outputPeak = max(outputPeak, abs(l), abs(r))
+        }
+        if let sink {
+            let second = right ?? left
+            sink.push(left: left.samples, leftStride: left.stride,
+                      right: second.samples, rightStride: second.stride, count: frameCount)
+            for index in 0..<frameCount {
+                left.samples[index * left.stride] = 0
+                right?.samples[index * right!.stride] = 0
+            }
         }
         frames += frameCount
         if frames >= framesPerReport {

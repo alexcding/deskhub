@@ -100,18 +100,6 @@ private struct SoundSettings: View {
             DeviceFormatSection(title: "Input", row: sound.inputs.first(where: \.isDefault), redirect: redirect,
                                 footer: "For the Mac's current output and input, chosen on the panel's Sound tab. "
                                     + "A Bluetooth headset offers less while its microphone is in use.")
-            Section {
-                OutputChoicePicker(sound: sound, title: "When it connects, switch to", none: "Off",
-                                   chosen: sound.autoSwitchOutput, choose: sound.setAutoSwitchOutput)
-                OutputChoicePicker(sound: sound, title: "When it disconnects, go back to", none: "Let macOS choose",
-                                   chosen: sound.fallbackOutput, choose: sound.setFallbackOutput)
-                    .disabled(sound.autoSwitchOutput == nil)
-            } header: {
-                Text("Auto Switch")
-            } footer: {
-                FootnoteText(text: "Makes an output, such as Bluetooth earbuds, the Mac's output as soon as it connects, "
-                    + "and goes back to another when it disconnects.")
-            }
         }
         .formStyle(.grouped)
     }
@@ -207,39 +195,6 @@ private struct DeviceFormatPickers: View {
             }
         }
         .disabled(row.bitDepths.count < 2)
-    }
-}
-
-/// A pop-up of outputs plus a "none" item; a chosen output that is not connected stays listed.
-private struct OutputChoicePicker: View {
-    let sound: SoundViewModel
-    let title: String
-    let none: String
-    let chosen: RememberedDevice?
-    let choose: (AudioDeviceRowViewModel?) -> Void
-
-    private var selection: Binding<String> {
-        Binding {
-            chosen?.uid ?? ""
-        } set: { uid in
-            if uid.isEmpty {
-                choose(nil)
-            } else if let row = sound.outputs.first(where: { $0.id == uid }) {
-                choose(row)
-            }
-        }
-    }
-
-    var body: some View {
-        Picker(title, selection: selection) {
-            Text(none).tag("")
-            ForEach(sound.outputs) { row in
-                Text(row.name).tag(row.id)
-            }
-            if let chosen, !sound.outputs.contains(where: { $0.id == chosen.uid }) {
-                Text("\(chosen.name) (not connected)").tag(chosen.uid)
-            }
-        }
     }
 }
 

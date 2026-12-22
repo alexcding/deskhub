@@ -65,6 +65,11 @@ enum AudioProcesses {
     private static var appCache: [AudioObjectID: (app: AudioClientProcess.AppIdentity?, checked: Date)] = [:]
     private static let retryLookup: TimeInterval = 2
 
+    /// DeskHub's own process object; nil until it has used audio.
+    static var own: AudioObjectID? {
+        (try? AudioHardwareSystem.shared.process(for: getpid()))?.id
+    }
+
     static func current() -> [AudioClientProcess] {
         let processes = (try? AudioHardwareSystem.shared.processes) ?? []
         let live = Set(processes.map(\.id))

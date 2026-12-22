@@ -18,6 +18,15 @@ final class BrightnessKeys {
     /// macOS as usual. Must be quick: it runs inside the tap.
     var canHandle: ((_ display: CGDirectDisplayID) -> Bool)?
 
+    /// A volume key went down (or repeats). Returns whether DeskHub took it; otherwise it goes
+    /// on to macOS. Must be quick.
+    var onVolumeKey: ((_ key: VolumeKey, _ fine: Bool) -> Bool)?
+
+    enum VolumeKey: Int {
+        // NX_KEYTYPE_SOUND_UP, NX_KEYTYPE_SOUND_DOWN and NX_KEYTYPE_MUTE.
+        case up = 0, down = 1, mute = 7
+    }
+
     private var tap: CFMachPort?
     private var source: CFRunLoopSource?
     /// Keys whose key-down was swallowed, so their key-up is swallowed too.
@@ -106,6 +115,15 @@ final class BrightnessKeys {
               nsEvent.subtype.rawValue == Self.auxControlButtons else { return false }
         let key = (nsEvent.data1 & 0xFFFF_0000) >> 16
         let state = (nsEvent.data1 & 0xFF00) >> 8
+        if let volumeKey = VolumeKey(rawValue: key) {
+            if state == Self.keyUp { return heldKeys.remove(key) != nil }
+            guard state == Self.keyDown else { return false }
+            let isRepeat = nsEvent.data1 & 0x1 != 0
+            if isRepeat, volumeKey == .mute { return heldKeys.contains(key) }
+            guard onVolumeKey?(volumeKey, Self.isFine(nsEvent.modifierFlags)) == true else { return false }
+            heldKeys.insert(key)
+            return true
+        }
         guard key == Self.brightnessUp || key == Self.brightnessDown,
               state == Self.keyDown || state == Self.keyUp else { return false }
         return press(key: key, up: key == Self.brightnessUp, isDown: state == Self.keyDown,
@@ -174,7 +192,7 @@ final class BrightnessKeys {
     }
 
 
-    private static func displayUnderPointer() -> CGDirectDisplayID? {
+    static func displayUnderPointer() -> CGDirectDisplayID? {
         let point = NSEvent.mouseLocation
         let screen = NSScreen.screens.first { NSMouseInRect(point, $0.frame, false) }
         let number = screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber
@@ -182,7 +200,7 @@ final class BrightnessKeys {
     }
 }
 
-/// The system's brightness pop-up, shown on a chosen display. Drawn by macOS's own OSD helper
+/// The system's brightness and volume pop-ups, shown on a chosen display. Drawn by macOS's own OSD helper
 /// (private OSD framework); does nothing if that is unavailable.
 @MainActor
 enum BrightnessHUD {
@@ -199,16 +217,20 @@ enum BrightnessHUD {
         return manager
     }()
 
-    /// Shows `value` (0...1) as the brightness level on `display`.
-    static func show(_ value: Double, on display: CGDirectDisplayID) {
+    /// The OSD framework's image numbers.
+    enum Image: Int64 {
+        case brightness = 1, volume = 3, muted = 4
+    }
+
+    /// Shows `value` (0...1) as the level on `display`.
+    static func show(_ value: Double, on display: CGDirectDisplayID, image: Image = .brightness) {
         guard let manager else { return }
         typealias Show = @convention(c) (
             NSObject, Selector, Int64, UInt32, UInt32, UInt32, UInt32, UInt32, Bool
         ) -> Void
         let show = unsafeBitCast(manager.method(for: showSelector), to: Show.self)
         let total: UInt32 = 64
-        let brightnessImage: Int64 = 1
-        show(manager, showSelector, brightnessImage, display, 0x1F4, 1500,
+        show(manager, showSelector, image.rawValue, display, 0x1F4, 1500,
              UInt32((value * Double(total)).rounded()), total, false)
     }
 }

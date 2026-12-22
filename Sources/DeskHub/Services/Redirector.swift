@@ -1,6 +1,8 @@
 import CoreAudio
 import Foundation
+import os
 
+/// Goes to the system log (subsystem local.deskhub.app), and to stdout with --log.
 enum Log {
     static var enabled = false
 
@@ -10,7 +12,19 @@ enum Log {
         return formatter
     }()
 
-    static func write(_ message: String) {
+    private static let system = Logger(subsystem: "local.deskhub.app", category: "app")
+
+    /// For the headphones' stream: readable in the system log, to find out why sound dropped.
+    static func stream(_ message: String) { write(message, isPublic: true) }
+
+    /// The system log hides the text unless `isPublic`, which is for messages that can't name an
+    /// app, a device or an address.
+    static func write(_ message: String, isPublic: Bool = false) {
+        if isPublic {
+            system.notice("\(message, privacy: .public)")
+        } else {
+            system.notice("\(message, privacy: .private)")
+        }
         guard enabled else { return }
         print("\(clock.string(from: Date()))  \(message)")
     }

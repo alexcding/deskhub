@@ -27,7 +27,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let settings = Settings()
     private lazy var redirector = Redirector(settings: settings)
     private lazy var appVolumes = AppVolumeEngine(settings: settings)
-    private lazy var appModel = AppViewModel(settings: settings, redirector: redirector, appVolumeService: appVolumes)
+    private lazy var appModel = AppViewModel(settings: settings, redirector: redirector, appVolumeService: appVolumes,
+                                               audioRouter: appVolumes, l2hcLink: BluetoothL2HCLink(),
+                                               bluetoothHeadphones: LiveBluetoothHeadphoneService(),
+                                               readMacOSCodecs: { await MacOSCodecLog.read() })
     private var statusController: StatusController?
     private lazy var settingsWindow = SettingsWindowController(model: appModel)
     private var tickTimer: Timer?
@@ -63,6 +66,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         appModel.sound.startWatchingDevices()
         appVolumes.start()
+        appModel.l2hc.onButton = SystemActions.pressMediaKey
+        appModel.l2hc.onPlay = SystemActions.play
+        appModel.l2hc.start()
+        AudioSystem.onSystemChange(kAudioHardwarePropertyDefaultOutputDevice) { [weak self] in
+            // After devicesChanged has seen any device that came or went with it.
+            MainThread.run(after: 0.7) { self?.appModel.l2hc.outputChanged() }
+        }
         AudioSystem.onDevicesChanged { [weak self] in
             MainActor.assumeIsolated { self?.devicesChanged() }
         }
@@ -110,6 +120,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// Headphones playing L2HC, or on the way there or back, are given back to macOS before DeskHub goes.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard appModel.l2hc.needsShutDown else { return .terminateNow }
+        Task {
+            await appModel.l2hc.shutDown()
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         redirector.stop()
         appVolumes.teardown()
@@ -132,18 +152,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             BrightnessHUD.show(value, on: display)
         }
         brightnessKeys.canHandle = { [weak self] display in
-            self?.appModel.displays.canStepBrightness(ofDisplay: display) ?? false
+            guard let model = self?.appModel, model.brightnessKeysFollowPointer else { return false }
+            return model.displays.canStepBrightness(ofDisplay: display)
+        }
+        // The volume keys set the headphones' volume while DeskHub plays to them.
+        brightnessKeys.onVolumeKey = { [weak self] key, fine in
+            guard let l2hc = self?.appModel.l2hc, l2hc.isActive else { return false }
+            let step = fine ? 1.0 / 64 : 1.0 / 16
+            switch key {
+            case .up: l2hc.volume += step
+            case .down: l2hc.volume -= step
+            case .mute: l2hc.toggleMute()
+            }
+            if let display = BrightnessKeys.displayUnderPointer() {
+                BrightnessHUD.show(l2hc.isMuted ? 0 : l2hc.volume, on: display, image: l2hc.isMuted ? .muted : .volume)
+            }
+            return true
         }
         appModel.onBrightnessKeysChange = { [weak self] in self?.applyBrightnessKeys(askForAccess: true) }
+        appModel.l2hc.onEnabledChange = { [weak self] in
+            guard let self else { return }
+            self.applyBrightnessKeys(askForAccess: self.appModel.l2hc.isEnabled)
+        }
         applyBrightnessKeys(askForAccess: !settings.brightnessKeysAccessRequested)
     }
 
-    /// Starts or stops catching the keys to match the setting. Without Accessibility access it
+    /// Starts or stops catching the keys: for the setting, or for the volume keys to set the volume
+    /// of headphones DeskHub plays to. Without Accessibility access it
     /// asks macOS for it (if `askForAccess`) and tries again every few seconds until granted.
     private func applyBrightnessKeys(askForAccess: Bool) {
         brightnessKeysRetry?.invalidate()
         brightnessKeysRetry = nil
-        guard appModel.brightnessKeysFollowPointer else {
+        guard appModel.brightnessKeysFollowPointer || appModel.l2hc.isEnabled else {
+            brightnessKeysStarted = false
             brightnessKeys.stop()
             appModel.brightnessKeysHaveAccess = true
             return
@@ -220,6 +261,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pendingDeviceChange?.invalidate()
         pendingDeviceChange = MainThread.run(after: 0.5) { [weak self] in
             self?.appModel.sound.devicesChanged()
+            self?.appModel.l2hc.devicesChanged()
             self?.redirector.reconcile()
         }
     }

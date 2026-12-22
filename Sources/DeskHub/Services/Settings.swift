@@ -112,15 +112,40 @@ final class Settings {
         set { defaults.set(newValue, forKey: "autoSwitchOutputName") }
     }
 
-    /// Output to switch back to when the auto-switch output disconnects; nil leaves it to macOS.
-    var fallbackOutputUID: String? {
-        get { defaults.string(forKey: "fallbackOutputUID") }
-        set { defaults.set(newValue, forKey: "fallbackOutputUID") }
+    /// Play to Huawei headphones with L2HC whenever they are the Mac's output.
+    var l2hcEnabled: Bool {
+        get { defaults.bool(forKey: "l2hcEnabled") }
+        set { defaults.set(newValue, forKey: "l2hcEnabled") }
     }
 
-    var fallbackOutputName: String? {
-        get { defaults.string(forKey: "fallbackOutputName") }
-        set { defaults.set(newValue, forKey: "fallbackOutputName") }
+    /// The headphones' volume (0...1) when last used with L2HC.
+    var l2hcVolume: Double {
+        get { defaults.object(forKey: "l2hcVolume") as? Double ?? 0.3 }
+        set { defaults.set(newValue, forKey: "l2hcVolume") }
+    }
+
+    /// Low latency mode for headphones playing L2HC; nil until the user has chosen.
+    var l2hcLowLatency: Bool? {
+        get { defaults.object(forKey: "l2hcLowLatency") as? Bool }
+        set { defaults.set(newValue, forKey: "l2hcLowLatency") }
+    }
+
+    /// The codec DeskHub plays to headphones with; nil until the user has chosen one.
+    var headphoneCodec: String? {
+        get { defaults.string(forKey: "headphoneCodec") }
+        set { defaults.set(newValue, forKey: "headphoneCodec") }
+    }
+
+    /// The bitrate choice of each codec, by codec; left out while it's the default.
+    var codecQualities: [String: String] {
+        get { defaults.dictionary(forKey: "codecQualities") as? [String: String] ?? [:] }
+        set { defaults.set(newValue, forKey: "codecQualities") }
+    }
+
+    /// The codec macOS last used for each pair of headphones, by Bluetooth address.
+    var macOSCodecs: [String: MacOSCodec] {
+        get { defaults.data(forKey: "macOSCodecs").flatMap { try? JSONDecoder().decode([String: MacOSCodec].self, from: $0) } ?? [:] }
+        set { defaults.set(try? JSONEncoder().encode(newValue), forKey: "macOSCodecs") }
     }
 
     /// Per-app volumes (0...1) by bundle ID; apps at full volume are left out.

@@ -15,6 +15,10 @@ final class AppViewModel: AssignsChanges {
     let sound: SoundViewModel
     /// Per-app volume, on the Sound tab.
     let appVolumes: AppVolumesViewModel
+    /// L2HC for Huawei headphones.
+    let l2hc: L2HCViewModel
+    /// Connected Bluetooth headphones and their codec.
+    let headphones: HeadphonesViewModel
     let displays: DisplaysViewModel
     /// The monitor light bar; check `lightBar.isConnected` before showing its controls.
     let lightBar: LightBarModel
@@ -56,6 +60,8 @@ final class AppViewModel: AssignsChanges {
         settings: Settings,
         redirector: any RedirectControlling,
         appVolumeService: any AppVolumeService,
+        audioRouter: any SystemAudioRouting,
+        l2hcLink: any L2HCLink,
         audio: any AudioDeviceService = LiveAudioDeviceService(),
         displayService: any DisplayService = LiveDisplayService(),
         network: any PCNetworkService = LivePCNetworkService(),
@@ -66,7 +72,10 @@ final class AppViewModel: AssignsChanges {
         isMouseDown: @escaping @MainActor () -> Bool = SystemActions.isMouseDown,
         now: @escaping () -> Date = Date.init,
         runAfter: @escaping RunAfter = SystemActions.runAfter,
-        openPrivacySettings: @escaping @MainActor () -> Void = SystemActions.openMicrophonePrivacySettings
+        openPrivacySettings: @escaping @MainActor () -> Void = SystemActions.openMicrophonePrivacySettings,
+        bluetoothAudioInfo: @escaping @MainActor (String) -> BluetoothAudioInfo = SystemActions.bluetoothAudioInfo,
+        bluetoothHeadphones: any BluetoothHeadphoneService,
+        readMacOSCodecs: @escaping @Sendable () async -> [String: MacOSCodec] = { [:] }
     ) {
         self.settings = settings
         self.loginItem = loginItem
@@ -83,6 +92,10 @@ final class AppViewModel: AssignsChanges {
             settings: settings, redirector: redirector, audio: audio, openPrivacySettings: openPrivacySettings)
         sound = SoundViewModel(audio: audio, settings: settings)
         appVolumes = AppVolumesViewModel(service: appVolumeService, now: now)
+        l2hc = L2HCViewModel(audio: audio, link: l2hcLink, router: audioRouter, settings: settings, now: now, runAfter: runAfter)
+        headphones = HeadphonesViewModel(audio: audio, l2hc: l2hc, sound: sound, bluetooth: bluetoothHeadphones,
+                                         runAfter: runAfter, settings: settings, readMacOSCodecs: readMacOSCodecs,
+                                         info: bluetoothAudioInfo)
         displays = DisplaysViewModel(settings: settings, service: displayService, now: now, runAfter: runAfter)
         pcs = PCsViewModel(settings: settings, network: network, now: now, runAfter: runAfter)
         // The Redirect tab became part of Sound.
@@ -99,6 +112,7 @@ final class AppViewModel: AssignsChanges {
             storedTab = newValue
             settings.panelTab = newValue.rawValue
             if newValue == .sound { appVolumes.refresh() }
+            if newValue == .headphones { headphones.refresh() }
         }
     }
 
@@ -184,6 +198,8 @@ final class AppViewModel: AssignsChanges {
         sound.refresh()
         // Listing apps reads every audio process; only the Sound tab shows them.
         if tab == .sound { appVolumes.refresh() }
+        l2hc.refresh()
+        if tab == .headphones { headphones.refresh() }
         displays.refresh()
         lightBar.refresh()
         startLampAutomationIfPossible()
