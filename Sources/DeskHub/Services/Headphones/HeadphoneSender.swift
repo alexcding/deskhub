@@ -12,6 +12,14 @@ protocol SystemAudioSink: AnyObject, Sendable {
     func end()
 }
 
+/// Keeps the apps silent, for while the headphones change hands: their sound would come out of the Mac's
+/// speakers.
+final class SilentSink: SystemAudioSink {
+    func begin(sampleRate: Double) {}
+    func push(left: UnsafePointer<Float>, leftStride: Int, right: UnsafePointer<Float>, rightStride: Int, count: Int) {}
+    func end() {}
+}
+
 /// Encodes the Mac's sound on a thread of its own and sends it to the headphones.
 final class HeadphoneSender: SystemAudioSink, @unchecked Sendable {
     private static let capacity = 1 << 16

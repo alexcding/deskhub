@@ -246,13 +246,14 @@ final class AppVolumeEngine: AppVolumeService, SystemAudioRouting {
     }
 
     /// The device whose rate the sound for a sink is mixed at. One made for speech would take away
-    /// the highs, so another stands in for it; it stays silent.
+    /// the highs, and Bluetooth headphones may be about to go, so another stands in for these; it stays
+    /// silent.
     private static func clock(insteadOf output: AudioDevice) -> AudioDevice {
-        guard AudioSystem.sampleRate(output.id) < 44100 else { return output }
-        return AudioSystem.devices().first {
-            $0.outputChannels > 0 && !$0.isVirtual && !$0.uid.hasPrefix(AudioSystem.aggregateUIDPrefix)
-                && BluetoothAddress.of(deviceUID: $0.uid) == nil && AudioSystem.sampleRate($0.id) >= 44100
-        } ?? output
+        func isGood(_ device: AudioDevice) -> Bool {
+            BluetoothAddress.of(deviceUID: device.uid) == nil && AudioSystem.sampleRate(device.id) >= 44100
+        }
+        if isGood(output) { return output }
+        return AudioSystem.devices().first { $0.outputChannels > 0 && !$0.isVirtual && isGood($0) } ?? output
     }
 
     /// Stops IO and removes every tap, so all apps play as normal again.

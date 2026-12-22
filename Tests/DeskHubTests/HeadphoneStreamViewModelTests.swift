@@ -108,6 +108,12 @@ struct HeadphoneStreamViewModelTests {
         #expect(await playCommands(after: [10: false, 11: false]) == 1)
     }
 
+    /// Lets tasks finish, then timers fire, but not what follows from those.
+    private func turn() async {
+        for _ in 0..<20 { await Task.yield() }
+        delayed.fireAll()
+    }
+
     /// Switches codecs after `silence` seconds without sound, with a browser that keeps a silent stream
     /// running and so never looks stopped.
     private func playCommands(silence: TimeInterval, silenceAfter: TimeInterval) async -> Int {
@@ -118,6 +124,7 @@ struct HeadphoneStreamViewModelTests {
         for _ in 0..<20 { await settle() }
         router.silence = silence
         model.setCodec("ldac", for: address)
+        for _ in 0..<5 where model.state != .connecting { await turn() }
         router.silence = silenceAfter
         for _ in 0..<20 { await settle() }
         #expect(model.state == .active)
@@ -302,6 +309,76 @@ struct HeadphoneStreamViewModelTests {
         model.devicesChanged()
         await settle()
         #expect(model.isActive && model.volume == 0.1)
+    }
+
+    /// Their sound would come out of the speakers while they change hands.
+    @Test func appsAreSilentWhileTheHeadphonesChangeHands() async {
+        connect()
+        #expect(!router.isSilenced)
+        delayed.fireAll()
+        #expect(model.state == .connecting && router.isSilenced)
+        await settle()
+        #expect(model.isActive && !router.isSilenced)
+        link.onHandBack = { [audio, speakers, earbuds, router] in
+            #expect(router.isSilenced)
+            audio.deviceList = [speakers, earbuds]
+            audio.defaultOutputUID = earbuds.uid
+        }
+        model.setCodec(nil, for: address)
+        #expect(router.isSilenced)
+        await settle()
+        #expect(model.state == .waiting && !router.isSilenced && router.sink == nil)
+    }
+
+    @Test func anotherOutputChosenWhileConnectingIsHeardAtOnce() async {
+        connect()
+        delayed.fireAll()
+        model.pause()
+        #expect(!router.isSilenced)
+        await settle()
+        #expect(model.state == .paused && !router.isSilenced && router.sink == nil)
+    }
+
+    @Test func pausesThePlayerWhenTheyLeave() async {
+        var pauses = 0
+        model.onPause = { pauses += 1 }
+        await activate()
+        link.onEvent?(.lost)
+        #expect(router.isSilenced && pauses == 0)
+        await settle(3)
+        #expect(!router.isSilenced && pauses == 1)
+    }
+
+    @Test func soundIsHeardAgainAfterAFailure() async {
+        link.openError = HeadphoneLinkError(message: "No.", isFinal: true)
+        await activate()
+        #expect(model.state == .failed("No.") && !router.isSilenced)
+    }
+
+    /// What they report before DeskHub has set its volume is theirs, and may be loud.
+    @Test func aVolumeToldWhileConnectingIsNotKept() async {
+        connect()
+        delayed.fireAll()
+        link.onEvent?(.volume(1))
+        link.openError = HeadphoneLinkError(message: "No.", isFinal: true)
+        await settle()
+        #expect(audio.setVolumeCalls.isEmpty)
+    }
+
+    @Test func staysMutedOverACodecSwitch() async {
+        await activate()
+        model.toggleMute()
+        audio.volumes["2/out"] = 0
+        model.setCodec("ldac", for: address)
+        await settle(3)
+        #expect(audio.setVolumeCalls.first?.volume == 0)
+        #expect(model.isActive && model.isMuted && model.volume == 0.2 && link.volumes.last == 0)
+        // Turned up on the headphones themselves.
+        clock.advance(10)
+        link.onEvent?(.volume(0))
+        #expect(model.isMuted)
+        link.onEvent?(.volume(0.3))
+        #expect(!model.isMuted && model.volume == 0.3)
     }
 
     /// Lets every try run out: each waits, then settles.

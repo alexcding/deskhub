@@ -68,10 +68,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         appVolumes.start()
         appModel.headphoneStream.onButton = SystemActions.press
         appModel.headphoneStream.onPlay = SystemActions.play
+        appModel.headphoneStream.onPause = { SystemActions.press(.pause) }
         appModel.headphoneStream.start()
         AudioSystem.onSystemChange(kAudioHardwarePropertyDefaultOutputDevice) { [weak self] in
-            // After devicesChanged has seen any device that came or went with it.
-            MainThread.run(after: 0.7) { self?.appModel.headphoneStream.outputChanged() }
+            MainThread.run(after: 0.7) {
+                // It must know of any device that came or went with it, which `devicesChanged` may not
+                // have told yet: that waits for the changes to end.
+                self?.appModel.headphoneStream.devicesChanged()
+                self?.appModel.headphoneStream.outputChanged()
+            }
         }
         AudioSystem.onDevicesChanged { [weak self] in
             MainActor.assumeIsolated { self?.devicesChanged() }

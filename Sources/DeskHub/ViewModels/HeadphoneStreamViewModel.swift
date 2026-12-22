@@ -68,6 +68,8 @@ final class HeadphoneStreamViewModel: AssignsChanges {
     @ObservationIgnored var onEnabledChange: (() -> Void)?
     /// Set by the app: tells the player that was last playing to play.
     @ObservationIgnored var onPlay: (() -> Void)?
+    /// Set by the app: tells the player that is playing to pause.
+    @ObservationIgnored var onPause: (() -> Void)?
     /// Set by the app: a device is macOS's again that was never away, and isn't to be switched to.
     @ObservationIgnored var onQuietReturn: ((_ uid: String) -> Void)?
 
@@ -100,8 +102,8 @@ final class HeadphoneStreamViewModel: AssignsChanges {
     private static let silentChecks = 3
     /// Sound with a gap this long still counts as playing.
     private static let soundGap: TimeInterval = 2
-    /// Sound longer ago than this may have been paused by the user since.
-    private static let soundMemory: TimeInterval = 15
+    /// How long a player gets to pause before its sound could be heard elsewhere.
+    private static let pauseTime: TimeInterval = 0.5
 
     @ObservationIgnored private let audio: any AudioDeviceService
     @ObservationIgnored private let link: any HeadphoneLink
@@ -118,12 +120,18 @@ final class HeadphoneStreamViewModel: AssignsChanges {
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var isAwaitingCallEnd = false
     @ObservationIgnored private var activeSince = Date.distantPast
-    /// When sound was last heard before a takeover, or as a stream ended.
-    @ObservationIgnored private var lastSounded = Date.distantPast
     @ObservationIgnored private var lastVolumeSet = Date.distantPast
-    /// The volume each pair last had here, by address, and whether macOS has been told. macOS is the
-    /// one to remember it: it sets its own again whenever it gets headphones back, however loud.
-    @ObservationIgnored private var lastVolumes: [String: (volume: Double, isTold: Bool)] = [:]
+    /// The volume a pair last had here, and whether macOS has been told. macOS is the one to remember
+    /// it: it sets its own again whenever it gets headphones back, however loud.
+    private struct LastVolume {
+        let volume: Double
+        let isMuted: Bool
+        var isTold = false
+        /// Muted is volume 0 for macOS, as not all headphones have a mute switch there.
+        var forMacOS: Double { isMuted ? 0 : volume }
+    }
+    /// By address.
+    @ObservationIgnored private var lastVolumes: [String: LastVolume] = [:]
     @ObservationIgnored private var lastDeviceChange = Date.distantPast
     @ObservationIgnored private var devices: Set<String> = []
     /// Devices of the last change that weren't there before it.
@@ -198,15 +206,19 @@ final class HeadphoneStreamViewModel: AssignsChanges {
         get { storedVolume }
         set {
             storedVolume = min(max(newValue, 0), 1)
-            noteVolume()
             isMuted = false
-            lastVolumeSet = now()
-            link.setVolume(storedVolume)
+            applyVolume()
         }
     }
 
     func toggleMute() {
         isMuted.toggle()
+        applyVolume()
+    }
+
+    private func applyVolume() {
+        noteVolume()
+        lastVolumeSet = now()
         link.setVolume(isMuted ? 0 : storedVolume)
     }
 
@@ -356,7 +368,10 @@ final class HeadphoneStreamViewModel: AssignsChanges {
 
     /// The user chose another output: sound goes there, and the headphones stay connected.
     func pause() {
-        if state == .connecting { isPauseWanted = true }
+        if state == .connecting {
+            isPauseWanted = true
+            router.route(to: nil)
+        }
         guard state == .active else { return }
         router.route(to: nil)
         state = .paused
@@ -364,7 +379,10 @@ final class HeadphoneStreamViewModel: AssignsChanges {
     }
 
     func resume() {
-        if state == .connecting { isPauseWanted = false }
+        if state == .connecting, isPauseWanted {
+            isPauseWanted = false
+            router.route(to: SilentSink())
+        }
         guard state == .paused, let sink else { return }
         router.route(to: sink)
         state = .active
@@ -374,10 +392,24 @@ final class HeadphoneStreamViewModel: AssignsChanges {
     /// Lets go of the headphones without giving them back to macOS, for disconnecting them.
     func release() {
         guard hasHeadphones else { return }
-        router.route(to: nil)
+        let wasActive = isActive
+        if wasActive { router.route(to: SilentSink()) }
         sink = nil
         link.close()
         state = .waiting
+        if wasActive { pauseThenLetSoundOut() }
+    }
+
+    /// The headphones have left: like macOS, pauses the player before it could be heard elsewhere.
+    private func pauseThenLetSoundOut() {
+        onPause?()
+        runAfter(Self.pauseTime) { [weak self] in
+            guard let self else { return }
+            switch self.state {
+            case .off, .waiting, .paused, .failed: self.router.route(to: nil)
+            case .connecting, .active, .handingBack: break  // that sees to it
+            }
+        }
     }
 
     func retry() {
@@ -393,11 +425,12 @@ final class HeadphoneStreamViewModel: AssignsChanges {
         await task?.value
         if let dropped = droppedAddress {
             droppedAddress = nil
-            if isStranded(dropped) { await link.handBack(address: dropped) }
+            if isStranded(dropped) { await handBack(dropped, inUse: true) }
+            router.route(to: nil)
         }
         guard hasHeadphones, let address = headphoneAddress else { return }
         let wasActive = isActive
-        router.route(to: nil)
+        if wasActive { router.route(to: SilentSink()) }
         sink = nil
         state = .handingBack
         await handBack(address, inUse: wasActive)
@@ -489,11 +522,13 @@ final class HeadphoneStreamViewModel: AssignsChanges {
     private func connect(_ device: AudioDevice) {
         guard let address = BluetoothAddress.of(deviceUID: device.uid), let codec = codec(for: address) else { return }
         let start = startVolume(of: device, address: address)
+        // Heard while it was still macOS's: a player that was paused by then is to stay so.
+        let hasSounded = router.silence < Self.soundGap
         isPauseWanted = false
         state = .connecting
         self.codec = codec
         let playing = Set(router.appSounds().filter(\.value).keys)
-        if router.silence < Self.soundGap { lastSounded = now() }
+        router.route(to: SilentSink())
         task = Task {
             do {
                 let sink = try await link.open(address: address, codec: codec, quality: quality(of: codec))
@@ -503,10 +538,9 @@ final class HeadphoneStreamViewModel: AssignsChanges {
                 self.sink = sink
                 state = isPauseWanted ? .paused : .active
                 activeSince = now()
-                volume = start
-                if isActive { router.route(to: sink) }
-                let hasSounded = now().timeIntervalSince(lastSounded) < Self.soundMemory
-                lastSounded = .distantPast
+                (storedVolume, isMuted) = (start.volume, start.isMuted)
+                applyVolume()
+                router.route(to: isActive ? sink : nil)
                 resumePlayback(of: playing, hasSounded: hasSounded)
                 evaluate()  // the output chosen meanwhile may be another pair
             } catch {
@@ -522,30 +556,31 @@ final class HeadphoneStreamViewModel: AssignsChanges {
 
     /// The volume macOS played at, but never loud, unless it's the one the pair had here. That one
     /// also counts if the pair left before macOS could be told.
-    private func startVolume(of device: AudioDevice, address: String) -> Double {
+    private func startVolume(of device: AudioDevice, address: String) -> LastVolume {
         let current = audio.volume(device.id, input: false)
-        if let last = lastVolumes[address], !last.isTold || current.map({ abs($0 - last.volume) < 0.02 }) ?? true {
-            return last.volume
+        if let last = lastVolumes[address], !last.isTold || current.map({ abs($0 - last.forMacOS) < 0.02 }) ?? true {
+            return last
         }
-        return min(current ?? storedVolume, Self.maxStartVolume)
+        return LastVolume(volume: min(current ?? storedVolume, Self.maxStartVolume), isMuted: false)
     }
 
     private func noteVolume() {
-        if let address = headphoneAddress { lastVolumes[address] = (storedVolume, false) }
+        if let address = headphoneAddress { lastVolumes[address] = LastVolume(volume: storedVolume, isMuted: isMuted) }
     }
 
     /// Tells macOS the volume a pair had here, and again if it still sets its own after that.
     private func passVolumeOn(to device: AudioDevice, address: String) {
         guard let last = lastVolumes[address], !last.isTold else { return }
-        lastVolumes[address] = (last.volume, true)
+        lastVolumes[address]?.isTold = true
+        let volume = last.forMacOS
         func percent(_ volume: Double?) -> String { volume.map { "\(Int(($0 * 100).rounded()))%" } ?? "none" }
-        Log.stream("headphones: volume \(percent(last.volume)) for macOS, which has \(percent(audio.volume(device.id, input: false)))")
-        audio.setVolume(device.id, input: false, to: last.volume)
+        Log.stream("headphones: volume \(percent(volume)) for macOS, which has \(percent(audio.volume(device.id, input: false)))")
+        audio.setVolume(device.id, input: false, to: volume)
         runAfter(Self.volumeCheckTime) { [weak self] in
             guard let self, let device = self.macOSDevice(address), let current = self.audio.volume(device.id, input: false),
-                  abs(current - last.volume) >= 0.02 else { return }
+                  abs(current - volume) >= 0.02 else { return }
             Log.stream("headphones: macOS set its own volume, \(percent(current)); told again")
-            self.audio.setVolume(device.id, input: false, to: last.volume)
+            self.audio.setVolume(device.id, input: false, to: volume)
         }
     }
 
@@ -571,13 +606,8 @@ final class HeadphoneStreamViewModel: AssignsChanges {
         tryAgainLater(address, after: message)
     }
 
-    private func noteSound() {
-        if isActive, router.silence < Self.soundGap { lastSounded = now() }
-    }
-
     private func giveBack(_ address: String, inUse: Bool) {
-        noteSound()
-        router.route(to: nil)
+        if isActive { router.route(to: SilentSink()) }
         sink = nil
         pausedFor = nil
         state = .handingBack
@@ -589,7 +619,11 @@ final class HeadphoneStreamViewModel: AssignsChanges {
     private func handBack(_ address: String, inUse: Bool) async {
         let before = audio.defaultDevice(input: false)
         await link.handBack(address: address)
-        guard let device = macOSDevice(address) else { return }
+        guard let device = macOSDevice(address) else {
+            if inUse { pauseThenLetSoundOut() } else { router.route(to: nil) }
+            return
+        }
+        defer { router.route(to: nil) }  // once they are the output
         passVolumeOn(to: device, address: address)
         let output = audio.defaultDevice(input: false)
         if inUse {
@@ -626,19 +660,28 @@ final class HeadphoneStreamViewModel: AssignsChanges {
     /// if they were in use.
     private func dropped(wasActive: Bool) {
         let address = headphoneAddress
-        noteSound()
-        router.route(to: nil)
+        if wasActive { router.route(to: SilentSink()) }
         sink = nil
         link.close()
         state = .waiting
         pausedFor = nil
         if now().timeIntervalSince(activeSince) > Self.steadyTime { failures = 0 }
-        guard let address else { return evaluate() }
+        guard let address else {
+            router.route(to: nil)
+            return evaluate()
+        }
         droppedAddress = address
         runAfter(Self.dropCheckTime) { [weak self] in
             guard let self, self.droppedAddress == address else { return }
             self.droppedAddress = nil
-            guard self.state == .waiting, self.isStranded(address) else { return self.evaluate() }
+            guard self.state == .waiting, self.isStranded(address) else {
+                if wasActive, self.macOSDevice(address) == nil {
+                    self.pauseThenLetSoundOut()
+                } else if self.state == .waiting {
+                    self.router.route(to: nil)
+                }
+                return self.evaluate()
+            }
             self.state = .handingBack
             self.task = Task {
                 if wasActive, let codec = self.codec(for: address) {
@@ -678,8 +721,10 @@ final class HeadphoneStreamViewModel: AssignsChanges {
             guard hasHeadphones else { return }
             dropped(wasActive: isActive)
         case .volume(let value):
-            // Not while the slider is dragged: these are echoes of values it has passed.
-            guard !isMuted, now().timeIntervalSince(lastVolumeSet) > 0.5 else { return }
+            // Not before our own volume is set, nor while the slider is dragged: these are echoes of
+            // values it has passed.
+            guard hasHeadphones, now().timeIntervalSince(lastVolumeSet) > 0.5, !(isMuted && value == 0) else { return }
+            isMuted = false  // turned up on the headphones
             storedVolume = value
             noteVolume()
         case .button(let button):

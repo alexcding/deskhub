@@ -74,7 +74,12 @@ final class FakeAudioRouter: SystemAudioRouting {
     var silence = TimeInterval.infinity
     private(set) var listened = 0
     func listen(for time: TimeInterval) { listened += 1 }
-    func route(to sink: (any SystemAudioSink)?) { self.sink = sink }
+    /// The apps are kept silent; `sink` is only for one that plays.
+    private(set) var isSilenced = false
+    func route(to sink: (any SystemAudioSink)?) {
+        isSilenced = sink is SilentSink
+        self.sink = isSilenced ? nil : sink
+    }
     func appSounds() -> [AudioObjectID: Bool] { sounds }
 }
 
